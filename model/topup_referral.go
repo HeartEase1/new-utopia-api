@@ -17,6 +17,9 @@ func creditOnlineTopUpQuota(tx *gorm.DB, topUp *TopUp, quota int, updates map[st
 	if err := creditTopUpQuota(tx, topUp.UserId, quota, updates, cacheCredit); err != nil {
 		return err
 	}
+	if err := creditActivityPayment(tx, topUp); err != nil {
+		return err
+	}
 	settings := operation_setting.GetReferralSetting()
 	if !operation_setting.IsPaymentComplianceConfirmed() || settings.Percent <= 0 || settings.Percent > 100 || math.IsNaN(settings.Percent) || math.IsInf(settings.Percent, 0) || settings.Days < 1 || settings.Days > 3650 {
 		return nil

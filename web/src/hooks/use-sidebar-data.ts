@@ -37,6 +37,7 @@ import {
   User,
   Users,
   Wallet,
+  Gift,
   Workflow,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -124,6 +125,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             activeUrls: ['/wallet/transfer'],
             icon: Wallet,
           },
+          { title: t('Activity center'), url: '/activity', icon: Gift },
           {
             title: t('Profile'),
             url: '/profile',

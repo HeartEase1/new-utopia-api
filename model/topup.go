@@ -14,9 +14,14 @@ import (
 )
 
 type TopUp struct {
-	Id     int   `json:"id"`
-	UserId int   `json:"user_id" gorm:"index"`
-	Amount int64 `json:"amount"`
+	PaidAmount       string `json:"paid_amount" gorm:"size:100"`
+	PaidMinor        int64  `json:"paid_minor"`
+	PaidExchangeRate string `json:"paid_exchange_rate" gorm:"size:64"`
+	PaidCurrency     string `json:"paid_currency" gorm:"size:8"`
+	PaidCNYCents     int64  `json:"paid_cny_cents"`
+	Id               int    `json:"id"`
+	UserId           int    `json:"user_id" gorm:"index"`
+	Amount           int64  `json:"amount"`
 	// Alipay freezes wallet units at checkout; zero preserves legacy orders.
 	QuotaSnapshot   int64   `json:"-" gorm:"default:0"`
 	Money           float64 `json:"money"`
@@ -61,6 +66,7 @@ var (
 )
 
 func (topUp *TopUp) Insert() error {
+	topUp.SnapshotActivityPayment()
 	var err error
 	err = DB.Create(topUp).Error
 	return err
@@ -247,7 +253,7 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 	return false, nil
 }
 
-func Recharge(referenceId string, customerId string, callerIp string) (err error) {
+func Recharge(referenceId string, customerId string, callerIp string, paid ...VerifiedActivityPayment) (err error) {
 	var cacheCredit quotaCreditCache
 	if referenceId == "" {
 		return errors.New("payment order number not provided")
@@ -275,6 +281,7 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 			return errors.New("invalid top-up order status")
 		}
 
+		topUp.ApplyVerifiedActivityPayment(paid)
 		topUp.CompleteTime = common.GetTimestamp()
 		topUp.Status = common.TopUpStatusSuccess
 		err = tx.Save(topUp).Error
@@ -540,7 +547,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 	RecordTopupLog(userId, common.NewMessage("Administrator completed the order, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%f", payMoney)}), callerIp, paymentMethod, "admin")
 	return nil
 }
-func RechargeCreem(referenceId string, customerEmail string, customerName string, callerIp string) (err error) {
+func RechargeCreem(referenceId string, customerEmail string, customerName string, callerIp string, paid ...VerifiedActivityPayment) (err error) {
 	var cacheCredit quotaCreditCache
 	if referenceId == "" {
 		return errors.New("payment order number not provided")
@@ -568,6 +575,7 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 			return errors.New("invalid top-up order status")
 		}
 
+		topUp.ApplyVerifiedActivityPayment(paid)
 		topUp.CompleteTime = common.GetTimestamp()
 		topUp.Status = common.TopUpStatusSuccess
 		err = tx.Save(topUp).Error
@@ -613,7 +621,7 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 	return nil
 }
 
-func RechargeWaffo(tradeNo string, callerIp string) (err error) {
+func RechargeWaffo(tradeNo string, callerIp string, paid ...VerifiedActivityPayment) (err error) {
 	var cacheCredit quotaCreditCache
 	if tradeNo == "" {
 		return errors.New("payment order number not provided")
@@ -652,6 +660,7 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 			return ErrInvalidTopUpQuota
 		}
 
+		topUp.ApplyVerifiedActivityPayment(paid)
 		topUp.CompleteTime = common.GetTimestamp()
 		topUp.Status = common.TopUpStatusSuccess
 		if err := tx.Save(topUp).Error; err != nil {
@@ -674,7 +683,7 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 	return nil
 }
 
-func RechargeWaffoPancake(tradeNo string) (err error) {
+func RechargeWaffoPancake(tradeNo string, paid ...VerifiedActivityPayment) (err error) {
 	var cacheCredit quotaCreditCache
 	if tradeNo == "" {
 		return errors.New("payment order number not provided")
@@ -713,6 +722,7 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 			return ErrInvalidTopUpQuota
 		}
 
+		topUp.ApplyVerifiedActivityPayment(paid)
 		topUp.CompleteTime = common.GetTimestamp()
 		topUp.Status = common.TopUpStatusSuccess
 		if err := tx.Save(topUp).Error; err != nil {

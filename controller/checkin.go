@@ -41,6 +41,15 @@ func GetCheckinStatus(c *gin.Context) {
 
 // DoCheckin 执行用户签到
 func DoCheckin(c *gin.Context) {
+	config, err := model.GetActivityConfig()
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if config.EnabledAt > 0 {
+		ActivityCheckin(c)
+		return
+	}
 	setting := operation_setting.GetCheckinSetting()
 	if !setting.Enabled {
 		common.ApiErrorT(c, "Check-in feature is not enabled")

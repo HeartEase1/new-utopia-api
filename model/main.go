@@ -368,6 +368,8 @@ func migrateDB() error {
 		&TwoFA{},
 		&TwoFABackupCode{},
 		&Checkin{},
+		&ActivityConfig{}, &ActivityAccount{}, &ActivityEntry{}, &ActivityDraw{}, &ActivityPayment{},
+		&ActivityProduct{}, &ActivityOrder{}, &ActivityDailyUsage{}, &ActivityDailyRun{},
 		&SubscriptionOrder{},
 		&UserSubscription{},
 		&SubscriptionPreConsumeRecord{},

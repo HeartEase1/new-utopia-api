@@ -1,5 +1,7 @@
 package model
 
+import "gorm.io/gorm"
+
 type Midjourney struct {
 	Id          int    `json:"id"`
 	Code        int    `json:"code"`
@@ -169,14 +171,19 @@ func (midjourney *Midjourney) Insert() error {
 
 func (midjourney *Midjourney) Update() error {
 	var err error
-	err = DB.Save(midjourney).Error
+	_, err = activityMidjourneyUpdate(midjourney, func(tx *gorm.DB) (int64, error) {
+		result := tx.Save(midjourney)
+		return result.RowsAffected, result.Error
+	})
 	return err
 }
 
 func (midjourney *Midjourney) UpdateBillingState() error {
-	return DB.Model(midjourney).
-		Select("quota", "token_id", "billing_channel_id").
-		Updates(midjourney).Error
+	_, err := activityMidjourneyUpdate(midjourney, func(tx *gorm.DB) (int64, error) {
+		result := tx.Model(midjourney).Select("quota", "token_id", "billing_channel_id").Updates(midjourney)
+		return result.RowsAffected, result.Error
+	})
+	return err
 }
 
 func (midjourney *Midjourney) GetBillingChannelId() int {
@@ -192,11 +199,11 @@ func (midjourney *Midjourney) GetBillingChannelId() int {
 // UpdateWithStatus performs a conditional UPDATE guarded by fromStatus (CAS).
 // Uses Model().Select("*").Updates() to avoid GORM Save()'s INSERT fallback.
 func (midjourney *Midjourney) UpdateWithStatus(fromStatus string) (bool, error) {
-	result := DB.Model(midjourney).Where("status = ?", fromStatus).Select("*").Updates(midjourney)
-	if result.Error != nil {
-		return false, result.Error
-	}
-	return result.RowsAffected > 0, nil
+	changed, err := activityMidjourneyUpdate(midjourney, func(tx *gorm.DB) (int64, error) {
+		result := tx.Model(midjourney).Where("status = ?", fromStatus).Select("*").Updates(midjourney)
+		return result.RowsAffected, result.Error
+	})
+	return changed > 0, err
 }
 
 func MjBulkUpdate(mjIds []string, params map[string]any) error {

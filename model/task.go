@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	commonRelay "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"gorm.io/gorm"
 )
 
 type TaskStatus string
@@ -570,12 +571,16 @@ func (t *Task) Snapshot() taskSnapshot {
 
 func (Task *Task) Update() error {
 	var err error
-	err = DB.Save(Task).Error
+	_, err = activityTaskUpdate(Task, func(tx *gorm.DB) (int64, error) { result := tx.Save(Task); return result.RowsAffected, result.Error })
 	return err
 }
 
 func (t *Task) UpdateQuota() error {
-	return DB.Model(t).Update("quota", t.Quota).Error
+	_, err := activityTaskUpdate(t, func(tx *gorm.DB) (int64, error) {
+		result := tx.Model(t).Update("quota", t.Quota)
+		return result.RowsAffected, result.Error
+	})
+	return err
 }
 
 // UpdateWithStatus performs a conditional UPDATE guarded by fromStatus (CAS).
@@ -588,11 +593,11 @@ func (t *Task) UpdateQuota() error {
 // falls back to INSERT ON CONFLICT when the WHERE-guarded UPDATE matches
 // zero rows, which silently bypasses the CAS guard.
 func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
-	result := DB.Model(t).Where("status = ?", fromStatus).Select("*").Updates(t)
-	if result.Error != nil {
-		return false, result.Error
-	}
-	return result.RowsAffected > 0, nil
+	changed, err := activityTaskUpdate(t, func(tx *gorm.DB) (int64, error) {
+		result := tx.Model(t).Where("status = ?", fromStatus).Select("*").Updates(t)
+		return result.RowsAffected, result.Error
+	})
+	return changed > 0, err
 }
 
 // TaskBulkUpdateByID performs an unconditional bulk UPDATE by primary key IDs.

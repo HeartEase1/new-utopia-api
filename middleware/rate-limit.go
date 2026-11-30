@@ -291,3 +291,11 @@ func SearchRateLimit() func(c *gin.Context) {
 	}
 	return userRateLimitFactory(common.SearchRateLimitNum, common.SearchRateLimitDuration, "SR")
 }
+
+// Activity endpoints remain bounded even when optional global limits are off.
+func ActivityReadRateLimit() func(c *gin.Context) {
+	return userRateLimitFactory(120, 60, "ACTIVITY_READ")
+}
+func ActivityWriteRateLimit() func(c *gin.Context) {
+	return userRateLimitFactory(20, 60, "ACTIVITY_WRITE")
+}

@@ -390,8 +390,10 @@ func QueryAvailabilityCached(groups []string) (AvailabilityResult, error) {
 // Groups are returned in the order supplied, so callers decide the display order.
 func QueryAvailability(groups []string) (AvailabilityResult, error) {
 	startTs, endTs := queryWindow(time.Now(), AvailabilityHours)
+	flushMu.RLock()
 	rows, err := model.GetPerfMetricAvailability(startTs, endTs, groups)
 	if err != nil {
+		flushMu.RUnlock()
 		return AvailabilityResult{}, err
 	}
 	allowedGroups := allowedGroupSet(groups)
@@ -441,6 +443,7 @@ func QueryAvailability(groups []string) (AvailabilityResult, error) {
 		merge(bucket, value.(*atomicBucket).snapshot())
 		return true
 	})
+	flushMu.RUnlock()
 
 	result := AvailabilityResult{
 		WindowStart: startTs, WindowEnd: endTs, Summary: all.stats(),

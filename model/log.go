@@ -147,7 +147,7 @@ func GetLogByTokenId(tokenId int) (logs []*Log, err error) {
 }
 
 func RecordLog(userId int, logType int, content *common.Message) {
-	if logType == LogTypeConsume && !common.LogConsumeEnabled {
+	if logType == LogTypeConsume && !common.LogConsumeEnabled && !activityStarted.Load() {
 		return
 	}
 	username, _ := GetUsernameById(userId, false)
@@ -169,7 +169,7 @@ func RecordLog(userId int, logType int, content *common.Message) {
 // RecordLogWithAdminInfo stores operator metadata under other.admin_info and
 // an optional, user-visible operation descriptor under other.op for localization.
 func RecordLogWithAdminInfo(userId int, logType int, content string, adminInfo *AuditAdminInfo, operation *AuditOperation, request ...*gin.Context) {
-	if logType == LogTypeConsume && !common.LogConsumeEnabled {
+	if logType == LogTypeConsume && !common.LogConsumeEnabled && !activityStarted.Load() {
 		return
 	}
 	username, _ := GetUsernameById(userId, false)
@@ -329,7 +329,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	// Request plugin report hooks read what the request settled, whether or
 	// not consume logs are kept.
 	common.SetContextKey(c, constant.ContextKeyConsumeLog, &params)
-	if !common.LogConsumeEnabled {
+	if !common.LogConsumeEnabled && !activityStarted.Load() {
 		return
 	}
 	logger.LogInfo(c, common.LogText("record consume log: userId=%d, params=%s", userId, common.GetJsonString(params)))
@@ -338,6 +338,12 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	upstreamRequestId := c.GetString(common.UpstreamRequestIdKey)
 	createdAt := common.GetTimestamp()
 	other := params.Other
+	if c.GetBool("activity_settlement_failed") {
+		if other == nil {
+			other = NewLogOther()
+		}
+		other.SetPublic("activity_settlement_failed", true)
+	}
 	content := other.setContent(params.Content)
 	otherStr := other.JSONString()
 	log := &Log{
@@ -404,7 +410,7 @@ type RecordTaskBillingLogParams struct {
 }
 
 func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
-	if params.LogType == LogTypeConsume && !common.LogConsumeEnabled {
+	if params.LogType == LogTypeConsume && !common.LogConsumeEnabled && !activityStarted.Load() {
 		return
 	}
 	username, _ := GetUsernameById(params.UserId, false)
@@ -758,6 +764,11 @@ func CountOldLog(ctx context.Context, targetTimestamp int64) (int64, error) {
 }
 
 func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (int64, error) {
+	var err error
+	targetTimestamp, err = activityLogCleanupCutoff(targetTimestamp)
+	if err != nil {
+		return 0, err
+	}
 	if limit <= 0 {
 		limit = 100
 	}

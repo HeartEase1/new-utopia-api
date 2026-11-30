@@ -62,7 +62,18 @@ func PreConsumeBilling(c *gin.Context, preConsumedQuota int, relayInfo *relaycom
 
 // SettleBilling 执行计费结算。如果 RelayInfo 上有 BillingSession 则通过 session 结算，
 // 否则回退到旧的 PostConsumeQuota 路径（兼容按次计费等场景）。
-func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuota int) error {
+func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuota int) (settlementErr error) {
+	defer func() {
+		if ctx != nil {
+			failed := settlementErr != nil && !ctx.GetBool("activity_wallet_settled")
+			if session, ok := relayInfo.Billing.(*BillingSession); ok {
+				session.mu.Lock()
+				failed = !session.settled && !session.fundingSettled
+				session.mu.Unlock()
+			}
+			ctx.Set("activity_settlement_failed", failed)
+		}
+	}()
 	if relayInfo.Billing != nil {
 		preConsumed := relayInfo.Billing.GetPreConsumedQuota()
 		delta := actualQuota - preConsumed
@@ -103,7 +114,11 @@ func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuo
 	// 回退：无 BillingSession 时使用旧路径
 	quotaDelta := actualQuota - relayInfo.FinalPreConsumedQuota
 	if quotaDelta != 0 {
-		return PostConsumeQuota(relayInfo, quotaDelta, relayInfo.FinalPreConsumedQuota, true)
+		result, err := postConsumeQuotaWithResult(relayInfo, quotaDelta, relayInfo.FinalPreConsumedQuota, true)
+		if result.FundingApplied && ctx != nil {
+			ctx.Set("activity_wallet_settled", true)
+		}
+		return err
 	}
 	return nil
 }

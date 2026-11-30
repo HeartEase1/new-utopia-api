@@ -226,6 +226,44 @@ func TestPerformanceAggregationAndFlush(t *testing.T) {
 			now := time.Now()
 			start, _ := queryWindow(now, 24)
 			hour := now.Unix() - now.Unix()%3600 - 3600
+			t.Run("restart across an hour boundary", func(t *testing.T) {
+				// Older history is already persistent. The last completed hour
+				// and the current hour still have samples in the outgoing process.
+				const name = "restart-model"
+				groups := []string{"restart-a", "restart-b"}
+				for _, group := range groups {
+					require.NoError(t, model.UpsertPerfMetric(&model.PerfMetric{
+						ModelName: name, Group: group, BucketTs: hour - 3600, RequestCount: 4, SuccessCount: 3,
+					}))
+					for _, ts := range []int64{hour, hour + 3600} {
+						bucket := &atomicBucket{}
+						bucket.add(Sample{Success: true})
+						hotBuckets.Store(bucketKey{model: name, group: group, bucketTs: ts}, bucket)
+					}
+				}
+				Flush()                                       // shutdown starts while a request is still running
+				Record(Sample{Model: name, Group: groups[0]}) // completes while the server drains
+				Flush()                                       // final shutdown flush must add only the later request
+				hotBuckets.Clear()
+				report, err := QueryAvailability(groups)
+				require.NoError(t, err)
+				require.Len(t, report.Groups, 2)
+				require.Len(t, report.Models, 1)
+				require.Len(t, report.Models[0].Groups, 2)
+				for i, group := range report.Groups {
+					require.Len(t, group.Models, 1)
+					expected := []int64{4, 1, 1}
+					if i == 0 {
+						expected[2]++
+					}
+					for _, row := range []AvailabilityStats{group.AvailabilityStats, group.Models[0].AvailabilityStats, report.Models[0].Groups[i].AvailabilityStats} {
+						assert.Equal(t, expected, row.HourlyRequests[AvailabilityHours-3:])
+						assert.Equal(t, []int64{3, 1, 1}, row.HourlySuccesses[AvailabilityHours-3:])
+					}
+				}
+				assert.Equal(t, []int64{8, 2, 3}, report.Models[0].HourlyRequests[AvailabilityHours-3:])
+				require.NoError(t, db.Where("model_name = ?", name).Delete(&model.PerfMetric{}).Error)
+			})
 			// Historical counters remain usable without reclassification or migration.
 			for _, row := range []model.PerfMetric{
 				{ModelName: "test-model", Group: "a", BucketTs: hour, RequestCount: 100, SuccessCount: 100, TotalLatencyMs: 100000, TtftCount: 100, TtftSumMs: 10000, OutputTokens: 200, GenerationMs: 40000},

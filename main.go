@@ -261,6 +261,13 @@ func main() {
 	shutdownTimeout := time.Duration(common.GetEnvOrDefault("SHUTDOWN_TIMEOUT_SECONDS", 120)) * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
+	// Persist completed samples while Shutdown waits for SSE streams. Docker
+	// may terminate the process before the HTTP drain timeout elapses.
+	firstMetricsFlush := make(chan struct{})
+	srv.RegisterOnShutdown(func() {
+		defer close(firstMetricsFlush)
+		perfmetrics.Flush()
+	})
 	if err := srv.Shutdown(ctx); err != nil {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
 	}
@@ -269,6 +276,7 @@ func main() {
 	model.SettlePendingQuotaBeforeShutdown()
 	// Requests have finished: save in-memory performance metrics, including
 	// the running hour, so a restart does not lose them.
+	<-firstMetricsFlush
 	perfmetrics.Flush()
 	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
 	if common.DataExportEnabled {
@@ -392,6 +400,7 @@ func InitResources() error {
 	}
 
 	perfmetrics.Init()
+	model.StartActivityMaintenance(context.Background())
 
 	// 启动系统监控
 	common.StartSystemMonitor()

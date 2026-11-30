@@ -1,0 +1,223 @@
+package controller
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+func activityResponse(c *gin.Context, value any, err error) {
+	if err != nil {
+		var message *common.Message
+		if errors.As(err, &message) {
+			common.ApiError(c, err)
+			return
+		}
+		common.SysError("activity request failed: " + err.Error())
+		common.ApiErrorT(c, "Activity request failed; please retry")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": value})
+}
+
+func GetActivity(c *gin.Context) {
+	config, err := model.GetActivityConfig()
+	if err != nil {
+		activityResponse(c, nil, err)
+		return
+	}
+	account := model.ActivityAccount{UserID: c.GetInt("id")}
+	err = model.DB.First(&account, account.UserID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		err = nil
+	}
+	pool, poolErr := model.ActivityPool(config)
+	if err == nil {
+		err = poolErr
+	}
+	date := time.Now().In(time.FixedZone("Asia/Shanghai", 8*3600)).Format("2006-01-02")
+	if account.DrawDate != date {
+		account.DrawCount = 0
+	}
+	var claimed int64
+	if err == nil {
+		err = model.DB.Model(&model.Checkin{}).Where("user_id = ? AND checkin_date = ?", account.UserID, date).Count(&claimed).Error
+	}
+	activityResponse(c, gin.H{"account": account, "config": config, "prizes": pool, "date": date, "checked_in_today": claimed > 0 || account.LastCheckin == date}, err)
+}
+
+func ActivityCheckin(c *gin.Context) {
+	account, err := model.ActivityCheckin(c.GetInt("id"), time.Now())
+	activityResponse(c, account, err)
+}
+
+func ActivityDraw(c *gin.Context) {
+	var request struct {
+		RequestKey string `json:"request_key"`
+	}
+	if c.ShouldBindJSON(&request) != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	draw, err := model.ActivityDrawOnce(c.GetInt("id"), request.RequestKey)
+	activityResponse(c, draw, err)
+}
+
+func ActivityRedeem(c *gin.Context) {
+	var request struct {
+		RequestKey    string `json:"request_key"`
+		ProductID     int64  `json:"product_id"`
+		ExpectedPrice int64  `json:"expected_price"`
+	}
+	if c.ShouldBindJSON(&request) != nil || request.ProductID <= 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	order, err := model.RedeemActivityProduct(c.GetInt("id"), request.ProductID, request.ExpectedPrice, request.RequestKey)
+	activityResponse(c, order, err)
+}
+
+func GetActivityRecords(c *gin.Context) {
+	admin := c.GetBool("activity_admin")
+	userID := c.GetInt("id")
+	if admin {
+		userID, _ = strconv.Atoi(c.Query("user_id"))
+	}
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	page = min(max(page, 1), 10000)
+	query := model.DB
+	if !admin || userID > 0 {
+		query = query.Where("user_id = ?", userID)
+	}
+	query = query.Order("id DESC").Offset((page - 1) * 30).Limit(31)
+	switch c.Param("kind") {
+	case "entries":
+		if asset := c.Query("asset"); asset == "points" || asset == "coins" {
+			query = query.Where("asset = ?", asset)
+		}
+		if direction := c.Query("direction"); direction == "in" {
+			query = query.Where("delta > 0")
+		} else if direction == "out" {
+			query = query.Where("delta < 0")
+		}
+		if source := c.Query("source"); len(source) > 0 && len(source) <= 32 {
+			query = query.Where("source = ?", source)
+		}
+		if ref := c.Query("reference"); len(ref) > 0 && len(ref) <= 100 {
+			query = query.Where("reference = ?", ref)
+		}
+		for _, bound := range []struct{ key, clause string }{{"start", "created_at >= ?"}, {"end", "created_at < ?"}} {
+			if ts, err := strconv.ParseInt(c.Query(bound.key), 10, 64); err == nil && ts > 0 {
+				query = query.Where(bound.clause, ts)
+			}
+		}
+		rows := []model.ActivityEntry{}
+		err := query.Find(&rows).Error
+		activityResponse(c, rows, err)
+	case "draws":
+		rows := []model.ActivityDraw{}
+		err := query.Find(&rows).Error
+		activityResponse(c, rows, err)
+	case "orders":
+		rows := []model.ActivityOrder{}
+		err := query.Find(&rows).Error
+		if admin {
+			for i := range rows {
+				rows[i].Code = ""
+			}
+		}
+		activityResponse(c, rows, err)
+	case "usage":
+		rows := []model.ActivityDailyUsage{}
+		err := query.Find(&rows).Error
+		activityResponse(c, rows, err)
+	default:
+		common.ApiErrorT(c, "Invalid parameters")
+	}
+}
+
+func GetActivityProducts(c *gin.Context) {
+	query := model.DB.Order("id DESC").Limit(200)
+	if !c.GetBool("activity_admin") {
+		query = query.Where("active = ?", true)
+	}
+	rows := []model.ActivityProduct{}
+	err := query.Find(&rows).Error
+	activityResponse(c, rows, err)
+}
+
+func UpdateActivityConfig(c *gin.Context) {
+	var config model.ActivityConfig
+	if c.ShouldBindJSON(&config) != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	config, err := model.SaveActivityConfig(config)
+	activityResponse(c, config, err)
+}
+
+func SaveActivityProduct(c *gin.Context) {
+	var product model.ActivityProduct
+	if c.ShouldBindJSON(&product) != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	product, err := model.SaveActivityProduct(product)
+	activityResponse(c, product, err)
+}
+
+func FindActivityOrder(c *gin.Context) {
+	var request struct {
+		Code string `json:"code"`
+	}
+	if c.ShouldBindJSON(&request) != nil || len(request.Code) != 48 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	order, err := model.FindActivityOrder(request.Code)
+	activityResponse(c, order, err)
+}
+
+func CloseActivityOrder(c *gin.Context) {
+	var request struct {
+		ID     int64  `json:"id"`
+		Action string `json:"action"`
+	}
+	if c.ShouldBindJSON(&request) != nil || request.ID <= 0 || (request.Action != "redeemed" && request.Action != "cancelled") {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	err := model.CloseActivityOrder(request.ID, c.GetInt("id"), request.Action)
+	activityResponse(c, nil, err)
+}
+
+func RefundActivityPayment(c *gin.Context) {
+	var request struct {
+		TopUpID       int   `json:"top_up_id"`
+		RefundedCents int64 `json:"refunded_cents"`
+	}
+	if c.ShouldBindJSON(&request) != nil || request.TopUpID <= 0 || request.RefundedCents < 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	err := model.RecordActivityPaymentRefund(request.TopUpID, request.RefundedCents, c.GetInt("id"))
+	activityResponse(c, nil, err)
+}
+
+// Cost totals are bounded to the last 30 days, independent of page pagination.
+func ActivitySummary(c *gin.Context) {
+	var totals []struct {
+		Prize  string `json:"prize"`
+		Count  int64  `json:"count"`
+		Amount int64  `json:"amount"`
+		Quota  int64  `json:"quota"`
+	}
+	err := model.DB.Model(&model.ActivityDraw{}).Select("prize, COUNT(*) AS count, SUM(amount) AS amount, SUM(quota) AS quota").Where("created_at >= ?", time.Now().Add(-30*24*time.Hour).Unix()).Group("prize").Scan(&totals).Error
+	activityResponse(c, totals, err)
+}

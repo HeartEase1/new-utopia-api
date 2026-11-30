@@ -2,12 +2,17 @@ package perfmetrics
 
 import (
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/perf_metrics_setting"
 )
+
+// A report must see a sample either in memory or in the database. Also let
+// the final shutdown flush wait for any earlier flush to finish its writes.
+var flushMu sync.RWMutex
 
 func flushLoop() {
 	lastCleanup := time.Time{}
@@ -31,6 +36,8 @@ func flushLoop() {
 // flush moves only what was drained, so nothing is counted twice; a restart
 // loses at most one flush interval, and other nodes see the running hour.
 func Flush() {
+	flushMu.Lock()
+	defer flushMu.Unlock()
 	hotBuckets.Range(func(key, value any) bool {
 		k := key.(bucketKey)
 		bucket := value.(*atomicBucket)
