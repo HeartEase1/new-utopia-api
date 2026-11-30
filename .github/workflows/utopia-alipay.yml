@@ -38,7 +38,7 @@ jobs:
           POSTGRES_DB: utopia_test
         ports: ['5432:5432']
         options: >-
-          --health-cmd="pg_isready -U utopia"
+          --health-cmd="pg_isready -U utopia -d utopia_test"
           --health-interval=10s --health-timeout=5s --health-retries=10
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
@@ -72,19 +72,28 @@ jobs:
           go test ./controller -run '^TestAlipayF2F$' -count=1 -v
           go test ./model -run '^TestRequestLogsAlwaysStoreClientIP$' -count=1 -v
           go test ./pkg/perf_metrics -run '^TestPerformanceAggregationAndFlush$' -count=1 -v
+      - name: Activity accounting on SQLite, MySQL and PostgreSQL
+        run: |
+          docker exec $(docker ps -q --filter ancestor=mysql:8.0) mysql -uroot -ptest-only -e 'CREATE DATABASE activity_test'
+          docker exec $(docker ps -q --filter ancestor=postgres:15) psql -U utopia -d utopia_test -v ON_ERROR_STOP=1 -c 'CREATE DATABASE activity_test'
+          go test ./model -run '^TestActivity' -count=1 -v
+          TEST_MODEL_MYSQL_DSN='root:test-only@tcp(127.0.0.1:3306)/activity_test?charset=utf8mb4&parseTime=true' go test ./model -run '^TestActivity' -count=1 -v
+          TEST_MODEL_POSTGRES_DSN='postgres://utopia:test-only@127.0.0.1:5432/activity_test?sslmode=disable' go test ./model -run '^TestActivity' -count=1 -v
       - name: Existing payment regressions
         run: |
           go test ./model -run 'Alipay|TopUp|Topup|Recharge|Payment|Epay|Quota|Reserve|Redemption|Redeem|AuthCache|UserAuth' -count=1
           go test ./controller ./service ./middleware -run 'Alipay|TopUp|Topup|Recharge|Payment|Epay|RateLimit' -count=1
-      - name: Upstream rc.51 integration regressions
+      - name: Upstream rc.52 integration regressions
         run: |
           go test ./model ./service ./relay/... ./pkg/billingexpr/... ./pkg/jsplugin/... ./plugins/... ./router/... ./setting/... ./common/... -count=1
-          go test ./controller -run 'Plugin|Sensitive|SystemTask|Epay|OAuthRegistrationPersistsInviter|Theme|DefaultDashboard' -count=1
-          go test ./middleware -run 'AccessToken|Alipay|SessionCookieOrigin' -count=1
+          go test ./controller -run 'Plugin|Sensitive|SystemTask|Epay|OAuthRegistrationPersistsInviter|Theme|DefaultDashboard|Pricing|PerfMetrics|ModelAvailability' -count=1
+          go test ./middleware -run 'AccessToken|Alipay|SessionCookieOrigin|UserAuth' -count=1
           go test ./controller -run 'Auth|Password|Session|Register|Setup' -count=1
           (cd relaykit && GOWORK=off go build ./...)
           (cd relaykit && GOWORK=off go test ./...)
           (cd tokenkit && GOWORK=off go build ./...)
+          (cd pluginkit && GOWORK=off go build ./...)
+          (cd pluginkit && GOWORK=off go test ./...)
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -100,12 +109,12 @@ jobs:
           bun-version: '1.4.4'
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
-      - run: bun run test src/components/layout/__tests__ src/components/__tests__/password-input.test.tsx src/components/__tests__/password-strength.test.tsx src/hooks/__tests__/sidebar-config.test.tsx src/features/auth src/features/security src/features/setup src/features/dashboard/components/overview/__tests__/overview-dashboard.test.tsx src/features/dashboard/components/__tests__/model-availability.test.tsx src/features/dashboard/lib/__tests__/availability.test.ts src/features/users/components/__tests__/password-feedback.test.tsx src/features/wallet src/features/pricing src/features/system-settings/models/__tests__/group-settings.test.tsx src/features/system-settings/integrations src/features/system-settings/general/__tests__/pre-consume-settings.test.tsx src/features/request-processing src/features/system-info src/features/task-plugins src/context/__tests__ src/features/system-settings/site/__tests__
+      - run: bun run test src/components/layout/__tests__ src/components/__tests__/password-input.test.tsx src/components/__tests__/password-strength.test.tsx src/hooks/__tests__/sidebar-config.test.tsx src/features/auth src/features/security src/features/setup src/features/dashboard/components/overview/__tests__/overview-dashboard.test.tsx src/features/dashboard/components/__tests__/model-availability.test.tsx src/features/dashboard/lib/__tests__/availability.test.ts src/features/users/components/__tests__/password-feedback.test.tsx src/features/wallet src/features/activity src/features/pricing src/features/system-settings/models/__tests__/group-settings.test.tsx src/features/system-settings/integrations src/features/system-settings/general/__tests__/pre-consume-settings.test.tsx src/features/request-processing src/features/system-info src/features/task-plugins src/context/__tests__ src/features/system-settings/site/__tests__
       - name: Lint modified frontend files
         shell: bash
         run: |
-          # Official rc.51 commit: the fork need not publish upstream release tags.
-          git diff --name-only c9c6da2786b6a0912215127e78e28fbc6650c85f HEAD -- '*.ts' '*.tsx' > /tmp/utopia-frontend-files
+          # Official rc.52 commit: the fork need not publish upstream release tags.
+          git diff --name-only 04dfcbb7128982d78b63a2ecb15f6d20c7305f44 HEAD -- '*.ts' '*.tsx' > /tmp/utopia-frontend-files
           mapfile -t files < /tmp/utopia-frontend-files
           if ((${#files[@]})); then
             bunx oxlint -c .oxlintrc.json "${files[@]#web/}"
@@ -134,7 +143,7 @@ jobs:
       - name: Validate Compose configuration
         run: docker compose -f docker-compose.yml config --quiet
       - name: Set image version
-        run: echo "v1.0.0-rc.51-utopia-${GITHUB_SHA:0:12}" > VERSION
+        run: echo "v1.0.0-rc.52-utopia-${GITHUB_SHA:0:12}" > VERSION
       - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c
       - uses: docker/login-action@c99871dec2022cc055c062a10cc1a1310835ceb4
         with:
@@ -170,7 +179,7 @@ jobs:
           docker push "$IMAGE"
 
   migration:
-    name: Verify fresh install and rc.49/rc.50 fork upgrades to rc.51
+    name: Verify fresh install and rc.49/rc.50 fork upgrades to rc.52
     needs: [image]
     runs-on: ubuntu-latest
     timeout-minutes: 15

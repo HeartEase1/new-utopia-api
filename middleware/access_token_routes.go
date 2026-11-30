@@ -113,7 +113,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/user/2fa/disable":                   accessTokenScopeRule("account_security:write"),
 	"POST /api/user/2fa/backup_codes":              accessTokenScopeRule("account_security:write"),
 	"GET /api/user/checkin":                        accessTokenScopeRule("wallet:read"),
-	"POST /api/user/checkin":                       accessTokenScopeRule("wallet:write"),
+	"POST /api/user/checkin":                       accessTokenSessionRule,
 	"GET /api/user/oauth/bindings":                 accessTokenScopeRule("account_security:read"),
 	"DELETE /api/user/oauth/bindings/:provider_id": accessTokenScopeRule("account_security:write"),
 
@@ -134,6 +134,22 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"DELETE /api/user/:id/reset_passkey":               accessTokenScopeRule("user:write"),
 	"GET /api/user/2fa/stats":                          accessTokenScopeRule("user:read"),
 	"DELETE /api/user/:id/2fa":                         accessTokenScopeRule("user:write"),
+
+	// Activity assets and administration require a dashboard login session.
+	"GET /api/activity":                     accessTokenSessionRule,
+	"GET /api/activity/products":            accessTokenSessionRule,
+	"GET /api/activity/records/:kind":       accessTokenSessionRule,
+	"POST /api/activity/checkin":            accessTokenSessionRule,
+	"POST /api/activity/draw":               accessTokenSessionRule,
+	"POST /api/activity/redeem":             accessTokenSessionRule,
+	"GET /api/activity/admin/summary":       accessTokenSessionRule,
+	"GET /api/activity/admin/products":      accessTokenSessionRule,
+	"GET /api/activity/admin/records/:kind": accessTokenSessionRule,
+	"POST /api/activity/admin/products":     accessTokenSessionRule,
+	"POST /api/activity/admin/orders/find":  accessTokenSessionRule,
+	"POST /api/activity/admin/orders/close": accessTokenSessionRule,
+	"PUT /api/activity/admin/config":        accessTokenSessionRule,
+	"POST /api/activity/admin/refund":       accessTokenSessionRule,
 
 	// router/api-router.go: /api/subscription
 	"GET /api/subscription/plans":                                    accessTokenScopeRule("wallet:read"),
@@ -265,6 +281,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/log/export":                       accessTokenScopeRule("log:read"),
 	"GET /api/log/self/export":                  accessTokenScopeRule("usage:read"),
 	"GET /api/data/":                            accessTokenScopeRule("log:read"),
+	"GET /api/data/perf-metrics/summary":        accessTokenScopeRule("log:read"),
 	"GET /api/data/users":                       accessTokenScopeRule("log:read"),
 	"GET /api/data/self":                        accessTokenScopeRule("usage:read"),
 	"GET /api/data/flow":                        accessTokenScopeRule("log:read"),
@@ -297,6 +314,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/models/sync_upstream":        accessTokenScopeRule("model:write"),
 	"POST /api/models/delete":               accessTokenScopeRule("model:write"),
 	"GET /api/models/missing":               accessTokenScopeRule("model:read"),
+	"GET /api/models/square_usage":          accessTokenScopeRule("log:read"),
 	"GET /api/models/":                      accessTokenScopeRule("model:read"),
 	"GET /api/models/search":                accessTokenScopeRule("model:read"),
 	"GET /api/models/:id":                   accessTokenScopeRule("model:read"),

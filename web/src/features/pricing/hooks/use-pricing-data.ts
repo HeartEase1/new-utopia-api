@@ -72,6 +72,7 @@ export function usePricingData(enabled = true) {
     endpointMap: data?.supported_endpoint ?? {},
     autoGroups: data?.auto_groups ?? [],
     groupLayout: data?.group_layout ?? [],
+    modelOrder: data?.model_order,
     isLoading,
     error,
     refetch,
