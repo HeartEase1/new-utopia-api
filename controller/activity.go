@@ -49,7 +49,33 @@ func GetActivity(c *gin.Context) {
 	if err == nil {
 		err = model.DB.Model(&model.Checkin{}).Where("user_id = ? AND checkin_date = ?", account.UserID, date).Count(&claimed).Error
 	}
-	activityResponse(c, gin.H{"account": account, "config": config, "prizes": pool, "date": date, "checked_in_today": claimed > 0 || account.LastCheckin == date}, err)
+	checkedInToday := claimed > 0 || account.LastCheckin == date
+	// Show the days already claimed in the running cycle. A streak that ended
+	// before yesterday restarts at the next check-in, so nothing is claimed yet.
+	claimedDays := account.Streak
+	if account.LastCheckin == "" || (account.LastCheckin != date && account.LastCheckin != time.Now().In(time.FixedZone("Asia/Shanghai", 8*3600)).AddDate(0, 0, -1).Format("2006-01-02")) {
+		claimedDays = 0
+	}
+	activityResponse(c, gin.H{
+		"account":          account,
+		"config":           config,
+		"prizes":           pool,
+		"date":             date,
+		"checked_in_today": checkedInToday,
+		"checkin_claimed":  claimedDays,
+		"rules": gin.H{
+			"checkin_cycle":     model.ActivityCheckinCycle,
+			"checkin_min":       model.ActivityCheckinMin,
+			"checkin_max":       model.ActivityCheckinMax,
+			"checkin_bonus_min": model.ActivityCheckinBonusMin,
+			"checkin_bonus_max": model.ActivityCheckinBonusMax,
+			"draw_cost":         model.ActivityDrawCost,
+			"draw_limit":        model.ActivityDrawLimit,
+			"pity_after":        model.ActivityPityAfter,
+			"points_per_cny":    model.ActivityPointsPerCNY,
+			"eligibility_cents": model.ActivityEligibilityCents,
+		},
+	}, err)
 }
 
 func ActivityCheckin(c *gin.Context) {

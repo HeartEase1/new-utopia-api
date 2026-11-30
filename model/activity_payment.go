@@ -14,8 +14,25 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// Activity eligibility is measured in CNY. CNY payments count directly and USD
+// payments use the exchange rate under Settings → Pricing, so the activity
+// keeps no rate table of its own. A payment in any other currency has no site
+// rate to convert, so it is not valued rather than being guessed as USD.
+func activityCNYRate(currency string) (float64, bool) {
+	if currency == "CNY" {
+		return 1, true
+	}
+	if currency != "" && currency != "USD" {
+		return 0, false
+	}
+	rate := operation_setting.USDExchangeRate
+	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate <= 0 {
+		return 0, false
+	}
+	return rate, true
+}
+
 // Freeze the monetary denomination independently of the credited wallet quota.
-// Unknown currencies remain explicitly unverified rather than being treated as CNY.
 func (topUp *TopUp) SnapshotActivityPayment() {
 	currency := strings.ToUpper(topUp.PaidCurrency)
 	if currency == "" {
@@ -29,23 +46,8 @@ func (topUp *TopUp) SnapshotActivityPayment() {
 	topUp.PaidCurrency = currency
 	topUp.PaidCNYCents = 0
 	topUp.PaidExchangeRate = ""
-	rate := 1.0
-	if currency == "USD" {
-		rate = operation_setting.USDExchangeRate
-	}
-	if currency != "USD" && currency != "CNY" {
-		rate = 0
-		if activitySchemaReady.Load() {
-			config, err := GetActivityConfig()
-			if err == nil {
-				var rates map[string]float64
-				if common.UnmarshalJsonStr(config.ExchangeRates, &rates) == nil {
-					rate = rates[currency]
-				}
-			}
-		}
-	}
-	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate <= 0 || math.IsNaN(topUp.Money) || math.IsInf(topUp.Money, 0) || topUp.Money <= 0 {
+	rate, ok := activityCNYRate(currency)
+	if !ok || math.IsNaN(topUp.Money) || math.IsInf(topUp.Money, 0) || topUp.Money <= 0 {
 		return
 	}
 	topUp.PaidExchangeRate = decimal.NewFromFloat(rate).String()
@@ -86,9 +88,15 @@ func (topUp *TopUp) ApplyVerifiedActivityPayment(payments []VerifiedActivityPaym
 	if paid.Minor < 0 || paid.Minor > common.MaxWalletQuota {
 		return
 	}
+	// Keep the checkout snapshot while the callback agrees with it, so an
+	// administrator changing the site rate mid-payment cannot move the value.
 	rate, err := decimal.NewFromString(topUp.PaidExchangeRate)
-	if currency == "CNY" {
-		rate, err = decimal.NewFromInt(1), nil
+	if err != nil || !rate.IsPositive() {
+		siteRate, ok := activityCNYRate(currency)
+		if !ok {
+			return
+		}
+		rate, err = decimal.NewFromFloat(siteRate), nil
 	}
 	if err != nil || !rate.IsPositive() {
 		return

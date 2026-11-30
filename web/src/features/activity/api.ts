@@ -27,9 +27,20 @@ export type ActivityConfig = {
   enabled_at: number
   quota_per_balance: number
   version: number
-  exchange_rates: string
   weights: string
   contact: string
+}
+export type ActivityRules = {
+  checkin_cycle: number
+  checkin_min: number
+  checkin_max: number
+  checkin_bonus_min: number
+  checkin_bonus_max: number
+  draw_cost: number
+  draw_limit: number
+  pity_after: number
+  points_per_cny: number
+  eligibility_cents: number
 }
 export type ActivityAccount = {
   checkin_reward?: number
@@ -56,6 +67,8 @@ export type ActivityStatus = {
   prizes: Prize[]
   date: string
   checked_in_today: boolean
+  checkin_claimed: number
+  rules: ActivityRules
 }
 export type Product = {
   id: number

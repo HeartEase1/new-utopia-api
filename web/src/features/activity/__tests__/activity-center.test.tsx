@@ -28,7 +28,9 @@ import { ActivityCenter } from '..'
 import type { ActivityStatus, Product } from '../api'
 
 vi.mock('@/hooks/use-status', () => ({
-  useStatus: () => ({ status: { turnstile_check: false } }),
+  useStatus: () => ({
+    status: { turnstile_check: false, usd_exchange_rate: 7.2 },
+  }),
 }))
 
 function fixture(overrides: Partial<ActivityStatus> = {}) {
@@ -54,13 +56,25 @@ function fixture(overrides: Partial<ActivityStatus> = {}) {
       version: 1,
       weights: '[2000,2500,2000,400,1509,500,90,500,500,1]',
       contact: 'Admin contact',
-      exchange_rates: '',
     },
     prizes: [
       { key: 'balance10', asset: 'balance', min: 100, max: 100, weight: 1 },
     ],
     date: '2026-11-29',
     checked_in_today: false,
+    checkin_claimed: 0,
+    rules: {
+      checkin_cycle: 7,
+      checkin_min: 40,
+      checkin_max: 100,
+      checkin_bonus_min: 160,
+      checkin_bonus_max: 400,
+      draw_cost: 100,
+      draw_limit: 5,
+      pity_after: 50,
+      points_per_cny: 10,
+      eligibility_cents: 1000,
+    },
     ...overrides,
   }
   const product: Product = {
@@ -97,6 +111,7 @@ function fixture(overrides: Partial<ActivityStatus> = {}) {
 afterEach(() => {
   useAuthStore.getState().auth.reset()
   sessionStorage.clear()
+  vi.restoreAllMocks()
 })
 
 it('keeps points and shop coins independent and opens their history', async () => {
@@ -115,24 +130,27 @@ it('keeps points and shop coins independent and opens their history', async () =
   ).not.toBeInTheDocument()
 })
 
-it('disables duplicate check-in and starts a fresh seven-day cycle tomorrow', async () => {
-  const account = {
-    user_id: 1,
-    points: 500,
-    coins: 100,
-    last_checkin: '2026-11-28',
-    streak: 7,
-    draw_count: 0,
-    pity: 0,
-    eligible: false,
-    eligibility_date: '',
-  }
-  fixture({ account })
+it('shows the days already claimed in the running cycle', async () => {
+  fixture({
+    checkin_claimed: 3,
+    account: {
+      user_id: 1,
+      points: 500,
+      coins: 100,
+      last_checkin: '2026-11-28',
+      streak: 3,
+      draw_count: 0,
+      pity: 0,
+      eligible: false,
+      eligibility_date: '',
+    },
+  })
+  const claimed = await screen.findAllByText('Claimed')
+  expect(claimed).toHaveLength(3)
+  expect(screen.getAllByText('Pending')).toHaveLength(4)
   expect(
-    await screen.findByRole('button', { name: 'Claim daily points' })
+    screen.getByRole('button', { name: 'Claim daily points' })
   ).toBeEnabled()
-  expect(screen.queryByText('Claimed')).not.toBeInTheDocument()
-  expect(screen.getByText('160–400')).toHaveClass('whitespace-nowrap')
 })
 
 it('shows the received points and disables the check-in button after success', async () => {
@@ -158,7 +176,7 @@ it('shows the received points and disables the check-in button after success', a
   ).toBeDisabled()
 })
 
-it('retries a timed-out draw with the same key and displays the returned prize', async () => {
+it('retries a timed-out draw with the same key and reveals the returned prize', async () => {
   fixture()
   const post = vi
     .spyOn(api, 'post')
@@ -181,17 +199,98 @@ it('retries a timed-out draw with the same key and displays the returned prize',
   const user = userEvent.setup()
   await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
   await user.click(screen.getByRole('button', { name: 'Draw · 100 points' }))
-  await screen.findByRole('button', { name: 'Draw · 100 points' })
-  await user.click(screen.getByRole('button', { name: 'Draw · 100 points' }))
-  expect(await screen.findByRole('status')).toHaveTextContent('3 shop coins')
+  await user.click(
+    await screen.findByRole('button', { name: 'Draw · 100 points' })
+  )
+  expect(
+    await screen.findByRole('status', {}, { timeout: 4000 })
+  ).toHaveTextContent('3 shop coins')
   expect(post.mock.calls[0][1]).toEqual(post.mock.calls[1][1])
+})
+
+it('explains why the draw is unavailable instead of only disabling the button', async () => {
+  fixture({
+    account: {
+      user_id: 1,
+      points: 50,
+      coins: 100,
+      last_checkin: '',
+      streak: 0,
+      draw_count: 0,
+      pity: 0,
+      eligible: true,
+      eligibility_date: '2026-11-29',
+    },
+  })
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
+  expect(screen.getByRole('note')).toHaveTextContent(
+    'You need 100 points to draw'
+  )
+  expect(
+    screen.getByRole('button', { name: 'Draw · 100 points' })
+  ).toBeDisabled()
+})
+
+it.each([
+  { name: 'recharge invalidates a rejection', date: '', eligible: false },
+  { name: 'yesterday was ineligible', date: '2026-11-28', eligible: false },
+  { name: 'yesterday was eligible', date: '2026-11-28', eligible: true },
+])(
+  'lets the server recheck eligibility when $name',
+  async ({ date, eligible }) => {
+    fixture({
+      account: {
+        user_id: 1,
+        points: 500,
+        coins: 100,
+        last_checkin: '',
+        streak: 0,
+        draw_count: 0,
+        pity: 0,
+        eligible,
+        eligibility_date: date,
+      },
+    })
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
+    expect(
+      screen.getByRole('button', { name: 'Draw · 100 points' })
+    ).toBeEnabled()
+    await user.click(await screen.findByRole('tab', { name: 'Coin shop' }))
+    expect(screen.getByRole('button', { name: 'Redeem product' })).toBeEnabled()
+    expect(
+      screen.queryByText('Eligible for draws and redemptions today')
+    ).not.toBeInTheDocument()
+  }
+)
+
+it('blocks draws and redemptions after today’s confirmed eligibility rejection', async () => {
+  const setup = fixture()
+  setup.status.account.eligible = false
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
+  expect(
+    screen.getByRole('button', { name: 'Draw · 100 points' })
+  ).toBeDisabled()
+  await user.click(await screen.findByRole('tab', { name: 'Coin shop' }))
+  expect(screen.getByRole('button', { name: 'Redeem product' })).toBeDisabled()
 })
 
 it('requires confirmation and sends exactly the displayed product price', async () => {
   fixture()
-  const post = vi
-    .spyOn(api, 'post')
-    .mockResolvedValue({ data: { success: true, data: { id: 1 } } })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        id: 1,
+        name: 'Utopia display',
+        code: 'a'.repeat(48),
+        contact: 'Admin contact',
+        expires_at: 1_900_000_000,
+      },
+    },
+  })
   const user = userEvent.setup()
   await user.click(await screen.findByRole('tab', { name: 'Coin shop' }))
   await user.click(
@@ -211,6 +310,7 @@ it('requires confirmation and sends exactly the displayed product price', async 
       request_key: expect.any(String),
     })
   )
+  expect(await screen.findByText('a'.repeat(48))).toBeVisible()
 })
 
 it('keeps history accessible when the activity is paused', async () => {
@@ -221,6 +321,22 @@ it('keeps history accessible when the activity is paused', async () => {
   expect(
     screen.getByRole('button', { name: 'Draw · 100 points' })
   ).toBeDisabled()
+  expect(screen.getByRole('note')).toHaveTextContent('Drawing is paused')
   await user.click(screen.getByRole('tab', { name: 'Reward history' }))
   expect(screen.getByRole('combobox', { name: 'Record type' })).toBeVisible()
+})
+
+it('groups administrator settings and reuses the site exchange rate', async () => {
+  fixture()
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+  const user = userEvent.setup()
+  await user.click(
+    await screen.findByRole('tab', { name: 'Manage activities' })
+  )
+  await user.click(await screen.findByRole('tab', { name: 'Settings' }))
+  expect(screen.getByText('Availability')).toBeVisible()
+  expect(screen.getByText('Prize pool and probabilities')).toBeVisible()
+  expect(screen.getByText('Contact and currency')).toBeVisible()
+  expect(screen.queryByLabelText('CNY exchange rates')).not.toBeInTheDocument()
+  expect(screen.getByText(/USD 1 = 7\.2 CNY/, { exact: false })).toBeVisible()
 })

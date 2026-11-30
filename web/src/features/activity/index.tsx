@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CalendarDays, Coins, Gift, Sparkles, Ticket } from 'lucide-react'
+import { CalendarDays, Coins, Sparkles } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -25,24 +25,24 @@ import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
 import { Turnstile } from '@/components/turnstile'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useStatus } from '@/hooks/use-status'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
+import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { ActivityAdmin } from './admin'
 import {
   activityGet,
   activityPost,
-  activityRequestKey,
-  type ActivityStatus,
   type ActivityAccount,
-  type Draw,
+  type ActivityStatus,
 } from './api'
-import { prizeLabels } from './labels'
+import { DrawPanel } from './draw-panel'
 import { ActivityRecords } from './records'
 import { ActivityShop } from './shop'
 
@@ -63,6 +63,10 @@ export function ActivityCenter() {
   if (query.isPending) return <LoadingState />
   if (query.isError) return <ErrorState onRetry={() => void query.refetch()} />
   const data = query.data
+  const eligibilityCNY = formatNumber(
+    data.rules.eligibility_cents / 100,
+    locale
+  )
   return (
     <SectionPageLayout>
       <SectionPageLayout.Title>{t('Activity center')}</SectionPageLayout.Title>
@@ -104,11 +108,31 @@ export function ActivityCenter() {
               </Button>
             ))}
           </div>
-          {!data.config.enabled && (
-            <p role='status' className='text-muted-foreground'>
-              {t('Activity is paused')}
+          <div className='flex flex-wrap items-center gap-2'>
+            {!data.config.enabled && (
+              <Badge variant='secondary'>{t('Activity is paused')}</Badge>
+            )}
+            {data.config.enabled &&
+              data.account.eligibility_date === data.date &&
+              data.account.eligible && (
+                <Badge>{t('Eligible for draws and redemptions today')}</Badge>
+              )}
+            {data.config.enabled &&
+              data.account.eligibility_date === data.date &&
+              !data.account.eligible && (
+                <p className='text-muted-foreground text-sm'>
+                  {t(
+                    'Recharge CNY {{amount}} in the last 7 days to unlock draws and redemptions',
+                    { amount: eligibilityCNY }
+                  )}
+                </p>
+              )}
+            <p className='text-muted-foreground text-sm'>
+              {t('Every CNY 1 recharged earns {{count}} points', {
+                count: data.rules.points_per_cny,
+              })}
             </p>
-          )}
+          </div>
           <Tabs value={tab} onValueChange={(value) => setTab(String(value))}>
             <TabsList className='h-auto max-w-full flex-wrap'>
               <TabsTrigger value='checkin'>{t('Check-in')}</TabsTrigger>
@@ -148,7 +172,10 @@ function Checkin(props: {
   const verify = useCallback((value: string) => setToken(value), [])
   const expire = useCallback(() => setToken(''), [])
   const turnstile = !!(status?.turnstile_check && status.turnstile_site_key)
+  const rules = props.data.rules
   const checked = props.data.checked_in_today
+  const claimed = Math.min(props.data.checkin_claimed, rules.checkin_cycle)
+  const nextDay = checked ? -1 : claimed % rules.checkin_cycle
   const [awarded, setAwarded] = useState<number | null>(null)
   const mutation = useMutation({
     mutationFn: () =>
@@ -165,46 +192,57 @@ function Checkin(props: {
       setWidget((value) => value + 1)
     },
   })
-  const yesterday = new Date(`${props.data.date}T00:00:00+08:00`)
-  yesterday.setTime(yesterday.getTime() - 86_400_000)
-  const last = new Date(`${props.data.account.last_checkin}T00:00:00+08:00`)
-  const continuous = checked || last.getTime() === yesterday.getTime()
-  const streak =
-    continuous && (checked || props.data.account.streak < 7)
-      ? props.data.account.streak
-      : 0
+  const totalMin =
+    rules.checkin_min * (rules.checkin_cycle - 1) + rules.checkin_bonus_min
+  const totalMax =
+    rules.checkin_max * (rules.checkin_cycle - 1) + rules.checkin_bonus_max
   return (
     <div className='space-y-5'>
       <Card>
         <CardHeader>
           <CardTitle className='flex items-center gap-2'>
-            <CalendarDays className='size-5' />
+            <CalendarDays className='size-5' aria-hidden />
             {t('Seven-day check-in')}
           </CardTitle>
           <p className='text-muted-foreground text-sm'>
             {t(
-              'Complete 7 consecutive days to earn 400–1000 points. A missed day restarts the streak.'
+              'Complete {{days}} consecutive days to earn {{min}}–{{max}} points. A missed day restarts the streak.',
+              {
+                days: rules.checkin_cycle,
+                min: formatNumber(totalMin),
+                max: formatNumber(totalMax),
+              }
             )}
           </p>
         </CardHeader>
         <CardContent className='space-y-5'>
           <div className='grid grid-cols-4 gap-2 sm:grid-cols-7'>
-            {Array.from({ length: 7 }, (_, i) => (
-              <div
-                key={i}
-                className={`rounded-lg border px-2 py-3 text-center ${i < streak ? 'border-amber-500 bg-amber-500/10' : 'bg-muted/30'}`}
-              >
-                <p className='text-muted-foreground text-xs'>
-                  {t('Day {{day}}', { day: i + 1 })}
-                </p>
-                <p className='my-2 text-sm font-semibold whitespace-nowrap'>
-                  {i === 6 ? '160–400' : '40–100'}
-                </p>
-                <p className='text-xs'>
-                  {i < streak ? t('Claimed') : t('Points')}
-                </p>
-              </div>
-            ))}
+            {Array.from({ length: rules.checkin_cycle }, (_, i) => {
+              const isClaimed = i < claimed
+              const isNext = i === nextDay
+              return (
+                <div
+                  key={i}
+                  className={cn(
+                    'rounded-lg border px-2 py-3 text-center',
+                    isClaimed && 'border-amber-500 bg-amber-500/10',
+                    isNext && !isClaimed && 'border-dashed border-amber-500/60'
+                  )}
+                >
+                  <p className='text-muted-foreground text-xs'>
+                    {t('Day {{day}}', { day: i + 1 })}
+                  </p>
+                  <p className='my-2 text-sm font-semibold whitespace-nowrap'>
+                    {i === rules.checkin_cycle - 1
+                      ? `${rules.checkin_bonus_min}–${rules.checkin_bonus_max}`
+                      : `${rules.checkin_min}–${rules.checkin_max}`}
+                  </p>
+                  <p className='text-xs'>
+                    {isClaimed ? t('Claimed') : t('Pending')}
+                  </p>
+                </div>
+              )
+            })}
           </div>
           {turnstile && !checked && (
             <Turnstile
@@ -232,118 +270,13 @@ function Checkin(props: {
           )}
           <p className='text-muted-foreground text-xs'>
             {t(
-              'Check-in resets at midnight Beijing time. Recharge CNY 1 to earn 10 points.'
+              'Check-in resets at midnight Beijing time. Every CNY 1 recharged earns {{count}} points.',
+              { count: rules.points_per_cny }
             )}
           </p>
         </CardContent>
       </Card>
       <ActivityRecords source='checkin' compact />
-    </div>
-  )
-}
-
-function DrawPanel(props: {
-  data: ActivityStatus
-  onSuccess: () => Promise<unknown>
-}) {
-  const { t, i18n } = useTranslation()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const [result, setResult] = useState<Draw | null>(null)
-  const mutation = useMutation({
-    mutationFn: async () => {
-      const request = activityRequestKey(props.data.account.user_id, 'draw')
-      const draw = await activityPost<Draw>('/draw', {
-        request_key: request.key,
-      })
-      request.complete()
-      return draw
-    },
-    onSuccess: async (draw) => {
-      setResult(draw)
-      await props.onSuccess()
-    },
-  })
-  return (
-    <div className='space-y-5'>
-      <Card className='overflow-hidden'>
-        <CardHeader>
-          <CardTitle className='flex items-center gap-2'>
-            <Ticket className='size-5' />
-            {t('Lucky draw')}
-          </CardTitle>
-          <p className='text-muted-foreground text-sm'>
-            {t(
-              'Recharge CNY 10 in the last 7 days to unlock draws and redemptions for today.'
-            )}
-          </p>
-        </CardHeader>
-        <CardContent className='space-y-5'>
-          <div className='grid grid-cols-2 gap-3 sm:grid-cols-5'>
-            {props.data.prizes.map((prize) => (
-              <div
-                key={prize.key}
-                className='bg-muted/30 rounded-xl border p-3'
-              >
-                <Gift className='mb-2 size-5 text-amber-500' />
-                <p className='text-sm font-medium'>
-                  {t(prizeLabels[prize.key])}
-                </p>
-                <p className='text-muted-foreground mt-1 text-xs'>
-                  {formatNumber(prize.weight / 100, locale)}%
-                  {prize.asset === 'coins' && ` · ${prize.min}–${prize.max}`}
-                </p>
-              </div>
-            ))}
-          </div>
-          <div className='flex flex-wrap items-center gap-4'>
-            <Button
-              disabled={
-                mutation.isPending ||
-                !props.data.config.enabled ||
-                !props.data.config.draw_enabled ||
-                props.data.account.draw_count >= 5 ||
-                props.data.account.points < 100
-              }
-              onClick={() => mutation.mutate()}
-            >
-              {mutation.isPending ? t('Drawing…') : t('Draw · 100 points')}
-            </Button>
-            <p className='text-sm'>
-              {t('{{count}} draws remaining today', {
-                count: Math.max(0, 5 - props.data.account.draw_count),
-              })}
-            </p>
-          </div>
-          <p className='text-sm'>
-            {t('Guaranteed at least 1 balance within {{count}} draws', {
-              count: 50 - props.data.account.pity,
-            })}
-          </p>
-          <p className='text-muted-foreground text-xs'>
-            {t(
-              'A 1 or 10 balance prize resets the guarantee. On the guaranteed draw, 10 balance has a {{chance}}% chance and all other results award 1 balance. Coin bags open automatically with equal chances for each amount.',
-              {
-                chance: formatNumber(
-                  (props.data.prizes.find((prize) => prize.key === 'balance10')
-                    ?.weight ?? 0) / 100,
-                  locale
-                ),
-              }
-            )}
-          </p>
-          {result && (
-            <div
-              role='status'
-              className='rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 font-medium'
-            >
-              {t(prizeLabels[result.prize])}
-              {result.prize.startsWith('coins_') &&
-                ` · ${t('{{count}} shop coins', { count: result.amount })}`}
-            </div>
-          )}
-        </CardContent>
-      </Card>
-      <ActivityRecords kind='draws' compact />
     </div>
   )
 }

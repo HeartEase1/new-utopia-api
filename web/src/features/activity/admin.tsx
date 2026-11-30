@@ -32,7 +32,9 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import { useStatus } from '@/hooks/use-status'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
@@ -41,9 +43,9 @@ import { useAuthStore } from '@/stores/auth-store'
 import {
   activityGet,
   activityPost,
-  type ActivityConfig,
   type ActivityStatus,
   type Order,
+  type Prize,
   type Product,
 } from './api'
 import { orderLabels, prizeLabels } from './labels'
@@ -80,10 +82,53 @@ export function ActivityAdmin(props: {
   data: ActivityStatus
   onSuccess: () => Promise<unknown>
 }) {
+  const { t } = useTranslation()
+  const user = useAuthStore((s) => s.auth.user)
+  const role = user?.role ?? 0
+  const [tab, setTab] = useState('overview')
+  return (
+    <Tabs value={tab} onValueChange={(value) => setTab(String(value))}>
+      <TabsList className='h-auto max-w-full flex-wrap'>
+        <TabsTrigger value='overview'>{t('Overview')}</TabsTrigger>
+        {role >= 100 && (
+          <TabsTrigger value='settings'>{t('Settings')}</TabsTrigger>
+        )}
+        <TabsTrigger value='products'>{t('Products')}</TabsTrigger>
+        <TabsTrigger value='fulfillment'>{t('Fulfillment')}</TabsTrigger>
+        <TabsTrigger value='reconciliation'>
+          {t('Activity reconciliation')}
+        </TabsTrigger>
+      </TabsList>
+      <TabsContent value='overview' className='space-y-6 pt-4'>
+        <PrizeSummary />
+      </TabsContent>
+      {role >= 100 && (
+        <TabsContent value='settings' className='pt-4'>
+          <Settings
+            key={props.data.config.version}
+            data={props.data}
+            onSuccess={props.onSuccess}
+          />
+        </TabsContent>
+      )}
+      <TabsContent value='products' className='pt-4'>
+        <ProductManager onSuccess={props.onSuccess} />
+      </TabsContent>
+      <TabsContent value='fulfillment' className='pt-4'>
+        <RedemptionAdmin onSuccess={props.onSuccess} />
+      </TabsContent>
+      <TabsContent value='reconciliation' className='space-y-6 pt-4'>
+        <ActivityRecords admin />
+        {role >= 100 && <RefundAdmin onSuccess={props.onSuccess} />}
+      </TabsContent>
+    </Tabs>
+  )
+}
+
+function PrizeSummary() {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const user = useAuthStore((s) => s.auth.user)
-  const role = user?.role ?? 0
   const summary = useQuery({
     queryKey: ['activity', 'admin', 'summary', user?.id],
     queryFn: () =>
@@ -92,136 +137,97 @@ export function ActivityAdmin(props: {
       >('/admin/summary'),
     staleTime: 60_000,
   })
-  const [editing, setEditing] = useState<Product | null>(null)
-  const query = useQuery({
-    queryKey: ['activity', 'admin', 'products', user?.id],
-    queryFn: () => activityGet<Product[]>('/admin/products'),
-  })
   return (
-    <div className='space-y-6'>
-      <Card>
-        <CardHeader>
-          <CardTitle>{t('Prize totals in the last 30 days')}</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {summary.isError && (
-            <ErrorState onRetry={() => void summary.refetch()} />
-          )}
-          <StaticDataTable
-            data={summary.data ?? []}
-            getRowKey={(row) => row.prize}
-            columns={[
-              {
-                id: 'prize',
-                header: t('Prize'),
-                cell: (row) => t(prizeLabels[row.prize]),
-              },
-              {
-                id: 'count',
-                header: t('Count'),
-                cell: (row) => formatNumber(row.count, locale),
-              },
-              {
-                id: 'amount',
-                header: t('Amount'),
-                cell: (row) =>
-                  row.quota
-                    ? formatQuotaWithCurrency(row.quota)
-                    : formatNumber(row.amount, locale),
-              },
-            ]}
-          />
-        </CardContent>
-      </Card>
-      {role >= 100 && (
-        <Settings
-          key={props.data.config.version}
-          config={props.data.config}
-          onSuccess={props.onSuccess}
+    <Card>
+      <CardHeader>
+        <CardTitle>{t('Prize totals in the last 30 days')}</CardTitle>
+      </CardHeader>
+      <CardContent>
+        {summary.isError && (
+          <ErrorState onRetry={() => void summary.refetch()} />
+        )}
+        <StaticDataTable
+          data={summary.data ?? []}
+          getRowKey={(row) => row.prize}
+          columns={[
+            {
+              id: 'prize',
+              header: t('Prize'),
+              cell: (row) => t(prizeLabels[row.prize] ?? row.prize),
+            },
+            {
+              id: 'count',
+              header: t('Count'),
+              cell: (row) => formatNumber(row.count, locale),
+            },
+            {
+              id: 'amount',
+              header: t('Reward issued'),
+              cell: (row) =>
+                row.quota
+                  ? formatQuotaWithCurrency(row.quota)
+                  : formatNumber(row.amount, locale),
+            },
+          ]}
         />
-      )}
-      <Card>
-        <CardHeader className='flex-row items-center justify-between'>
-          <CardTitle>{t('Manage products')}</CardTitle>
-          <Button onClick={() => setEditing({ ...blankProduct })}>
-            {t('Add product')}
-          </Button>
-        </CardHeader>
-        <CardContent>
-          {query.isError && <ErrorState onRetry={() => void query.refetch()} />}
-          <StaticDataTable
-            data={query.data ?? []}
-            getRowKey={(row) => row.id}
-            columns={[
-              { id: 'name', header: t('Product'), cell: (row) => row.name },
-              {
-                id: 'price',
-                header: t('Shop coins'),
-                cell: (row) => formatNumber(row.price, locale),
-              },
-              { id: 'stock', header: t('Stock'), cell: (row) => row.stock },
-              {
-                id: 'status',
-                header: t('Status'),
-                cell: (row) => (row.active ? t('Active') : t('Inactive')),
-              },
-              {
-                id: 'edit',
-                header: t('Actions'),
-                cell: (row) => (
-                  <Button
-                    size='sm'
-                    variant='outline'
-                    onClick={() => setEditing(row)}
-                  >
-                    {t('Edit')}
-                  </Button>
-                ),
-              },
-            ]}
-          />
-        </CardContent>
-      </Card>
-      <RedemptionAdmin onSuccess={props.onSuccess} />
-      <h2 className='font-semibold'>{t('Activity reconciliation')}</h2>
-      <ActivityRecords admin />
-      {role >= 100 && <RefundAdmin onSuccess={props.onSuccess} />}
-      {editing && (
-        <ProductEditor
-          product={editing}
-          onClose={() => setEditing(null)}
-          onSuccess={props.onSuccess}
-        />
-      )}
-    </div>
+      </CardContent>
+    </Card>
   )
 }
 
 function Settings(props: {
-  config: ActivityConfig
+  data: ActivityStatus
   onSuccess: () => Promise<unknown>
 }) {
-  const { t } = useTranslation()
-  const [config, setConfig] = useState(props.config)
-  const [weights, setWeights] = useState<number[]>(
-    () => JSON.parse(props.config.weights) as number[]
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const { status } = useStatus()
+  const [config, setConfig] = useState(props.data.config)
+  const [weights, setWeights] = useState<Record<string, number>>(() =>
+    Object.fromEntries(
+      props.data.prizes.map((prize) => [prize.key, prize.weight])
+    )
   )
   const mutation = useMutation({
     mutationFn: () =>
       activityPost(
         '/admin/config',
-        { ...config, weights: JSON.stringify(weights) },
+        {
+          ...config,
+          weights: JSON.stringify(
+            props.data.prizes.map((prize) => weights[prize.key] ?? 0)
+          ),
+        },
         'put'
       ),
     onSuccess: props.onSuccess,
   })
+  const total = Object.values(weights).reduce((sum, value) => sum + value, 0)
+  const rate = status?.usd_exchange_rate
+  const groups = [
+    {
+      asset: 'points',
+      title: 'Points',
+      prizes: props.data.prizes.filter((prize) => prize.asset === 'points'),
+    },
+    {
+      asset: 'coins',
+      title: 'Shop coins',
+      prizes: props.data.prizes.filter((prize) => prize.asset === 'coins'),
+    },
+    {
+      asset: 'balance',
+      title: 'API balance',
+      prizes: props.data.prizes.filter((prize) => prize.asset === 'balance'),
+    },
+  ]
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{t('Activity settings')}</CardTitle>
-      </CardHeader>
-      <CardContent className='space-y-4'>
-        <div className='flex flex-wrap gap-6'>
+    <div className='space-y-6'>
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('Availability')}</CardTitle>
+        </CardHeader>
+        <CardContent className='space-y-3'>
           {(
             [
               { key: 'enabled', label: 'Enable activities' },
@@ -229,82 +235,194 @@ function Settings(props: {
               { key: 'shop_enabled', label: 'Enable redemptions' },
             ] as const
           ).map((item) => (
-            <Label key={item.key} className='flex items-center gap-2'>
+            <Label
+              key={item.key}
+              className='flex items-center justify-between gap-4 rounded-lg border p-3'
+            >
+              {t(item.label)}
               <Switch
                 checked={config[item.key]}
                 onCheckedChange={(checked) =>
                   setConfig({ ...config, [item.key]: checked })
                 }
               />
-              {t(item.label)}
             </Label>
           ))}
-        </div>
-        <Label htmlFor='activity-contact'>{t('Contact administrator')}</Label>
-        <Textarea
-          id='activity-contact'
-          value={config.contact}
-          onChange={(e) => setConfig({ ...config, contact: e.target.value })}
-          maxLength={2000}
-        />
-        <Label htmlFor='activity-exchange'>{t('CNY exchange rates')}</Label>
-        <Textarea
-          id='activity-exchange'
-          value={config.exchange_rates}
-          onChange={(e) =>
-            setConfig({ ...config, exchange_rates: e.target.value })
-          }
-          placeholder='{"EUR":7.8,"JPY":0.05}'
-          maxLength={4096}
-        />
-        <p className='text-muted-foreground text-xs'>
-          {t(
-            'Optional rates: CNY per currency unit. CNY and USD use site settings. Unconfigured currencies do not earn recharge points or eligibility.'
-          )}
-        </p>
-        <p className='text-muted-foreground text-sm'>
-          {t(
-            'Probabilities use basis points. 1 means 0.01%; total must be 10000.'
-          )}
-        </p>
-        <div className='grid grid-cols-2 gap-3 sm:grid-cols-5'>
-          {Object.entries(prizeLabels).map(([key, label], index) => (
-            <div key={key} className='space-y-1'>
-              <Label htmlFor={`weight-${key}`}>{t(label)}</Label>
-              <Input
-                id={`weight-${key}`}
-                type='number'
-                min={0}
-                max={10000}
-                step={1}
-                value={weights[index]}
-                onChange={(e) =>
-                  setWeights(
-                    weights.map((value, i) =>
-                      i === index ? Number(e.target.value) : value
-                    )
-                  )
-                }
-              />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('Prize pool and probabilities')}</CardTitle>
+          <p className='text-muted-foreground text-sm'>
+            {t(
+              'Probabilities use basis points; 1 equals 0.01%. The whole pool must total 10000.'
+            )}
+          </p>
+        </CardHeader>
+        <CardContent className='space-y-5'>
+          {groups.map((group) => (
+            <div key={group.asset} className='space-y-2'>
+              <p className='text-sm font-medium'>{t(group.title)}</p>
+              <div className='grid gap-3 sm:grid-cols-2 xl:grid-cols-3'>
+                {group.prizes.map((prize) => (
+                  <PrizeWeight
+                    key={prize.key}
+                    prize={prize}
+                    locale={locale}
+                    value={weights[prize.key] ?? 0}
+                    onChange={(value) =>
+                      setWeights({ ...weights, [prize.key]: value })
+                    }
+                  />
+                ))}
+              </div>
             </div>
           ))}
-        </div>
-        <p className='text-muted-foreground text-xs'>
-          {t(
-            'Reward balance conversion is frozen when activities are first enabled.'
-          )}
-          {config.quota_per_balance > 0 &&
-            ` ${formatQuotaWithCurrency(config.quota_per_balance)}`}
+          <p
+            className={
+              total === 10000
+                ? 'text-muted-foreground text-sm'
+                : 'text-destructive text-sm'
+            }
+          >
+            {t('Total weight {{total}} / 10000', { total })}
+          </p>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('Contact and currency')}</CardTitle>
+        </CardHeader>
+        <CardContent className='space-y-3'>
+          <Label htmlFor='activity-contact'>{t('Contact administrator')}</Label>
+          <Textarea
+            id='activity-contact'
+            value={config.contact}
+            onChange={(e) => setConfig({ ...config, contact: e.target.value })}
+            maxLength={2000}
+          />
+          <p className='text-muted-foreground text-xs'>
+            {t(
+              'Recharge eligibility counts CNY directly and values USD with the site rate (USD 1 = {{rate}} CNY, configured under Settings → Pricing). Payments in other currencies are not counted, so activities keep no rate table of their own.',
+              {
+                rate: rate === undefined ? '—' : formatNumber(rate, locale),
+              }
+            )}
+          </p>
+          <p className='text-muted-foreground text-xs'>
+            {t(
+              'Reward balance conversion is frozen when activities are first enabled.'
+            )}
+            {config.quota_per_balance > 0 &&
+              ` ${formatQuotaWithCurrency(config.quota_per_balance)}`}
+          </p>
+        </CardContent>
+      </Card>
+
+      <Button
+        disabled={mutation.isPending || total !== 10000}
+        onClick={() => mutation.mutate()}
+      >
+        {t('Save settings')}
+      </Button>
+    </div>
+  )
+}
+
+function PrizeWeight(props: {
+  prize: Prize
+  locale?: string
+  value: number
+  onChange: (value: number) => void
+}) {
+  const { t } = useTranslation()
+  const label = t(prizeLabels[props.prize.key] ?? props.prize.key)
+  return (
+    <div className='rounded-lg border p-3'>
+      <div className='flex items-center justify-between gap-2'>
+        <Label htmlFor={`weight-${props.prize.key}`}>{label}</Label>
+        <span className='text-muted-foreground text-xs tabular-nums'>
+          {formatNumber(props.value / 100, props.locale)}%
+        </span>
+      </div>
+      {props.prize.asset === 'coins' && (
+        <p className='text-muted-foreground mt-1 text-xs'>
+          {props.prize.min}–{props.prize.max} {t('Shop coins')}
         </p>
-        <Button
-          disabled={
-            mutation.isPending ||
-            weights.reduce((sum, value) => sum + value, 0) !== 10000
-          }
-          onClick={() => mutation.mutate()}
-        >
-          {t('Save settings')}
+      )}
+      <Input
+        id={`weight-${props.prize.key}`}
+        type='number'
+        min={0}
+        max={10000}
+        step={1}
+        className='mt-2'
+        value={props.value}
+        onChange={(e) => props.onChange(Number(e.target.value))}
+      />
+    </div>
+  )
+}
+
+function ProductManager(props: { onSuccess: () => Promise<unknown> }) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const user = useAuthStore((s) => s.auth.user)
+  const [editing, setEditing] = useState<Product | null>(null)
+  const query = useQuery({
+    queryKey: ['activity', 'admin', 'products', user?.id],
+    queryFn: () => activityGet<Product[]>('/admin/products'),
+  })
+  return (
+    <Card>
+      <CardHeader className='flex-row items-center justify-between'>
+        <CardTitle>{t('Manage products')}</CardTitle>
+        <Button onClick={() => setEditing({ ...blankProduct })}>
+          {t('Add product')}
         </Button>
+      </CardHeader>
+      <CardContent>
+        {query.isError && <ErrorState onRetry={() => void query.refetch()} />}
+        <StaticDataTable
+          data={query.data ?? []}
+          getRowKey={(row) => row.id}
+          columns={[
+            { id: 'name', header: t('Product'), cell: (row) => row.name },
+            {
+              id: 'price',
+              header: t('Shop coins'),
+              cell: (row) => formatNumber(row.price, locale),
+            },
+            { id: 'stock', header: t('Stock'), cell: (row) => row.stock },
+            {
+              id: 'status',
+              header: t('Status'),
+              cell: (row) => (row.active ? t('Active') : t('Inactive')),
+            },
+            {
+              id: 'edit',
+              header: t('Actions'),
+              cell: (row) => (
+                <Button
+                  size='sm'
+                  variant='outline'
+                  onClick={() => setEditing(row)}
+                >
+                  {t('Edit')}
+                </Button>
+              ),
+            },
+          ]}
+        />
+        {editing && (
+          <ProductEditor
+            product={editing}
+            onClose={() => setEditing(null)}
+            onSuccess={props.onSuccess}
+          />
+        )}
       </CardContent>
     </Card>
   )

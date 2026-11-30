@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -24,6 +23,21 @@ var activityZone = time.FixedZone("Asia/Shanghai", 8*3600)
 var activitySchemaReady atomic.Bool
 var activityStarted atomic.Bool
 
+// Published to the web console as "rules" so the interface never repeats them.
+const (
+	ActivityCheckinCycle    = 7
+	ActivityCheckinMin      = 40
+	ActivityCheckinMax      = 100
+	ActivityCheckinBonusMin = 160
+	ActivityCheckinBonusMax = 400
+	ActivityDrawCost        = 100
+	ActivityDrawLimit       = 5
+	ActivityPityAfter       = 50
+	ActivityPointsPerCNY    = 10
+	// The same threshold the participation check uses, in CNY cents.
+	ActivityEligibilityCents = 1000
+)
+
 // Monetary and reward values use integers. Configuration freezes the number of
 // quota units in one displayed balance unit when the activity is first enabled.
 type ActivityConfig struct {
@@ -34,7 +48,6 @@ type ActivityConfig struct {
 	EnabledAt       int64  `json:"enabled_at"`
 	QuotaPerBalance int64  `json:"quota_per_balance"`
 	Version         int64  `json:"version"`
-	ExchangeRates   string `json:"exchange_rates" gorm:"type:text"`
 	Weights         string `json:"weights" gorm:"type:text"`
 	Contact         string `json:"contact" gorm:"type:text"`
 }
@@ -144,20 +157,6 @@ func ActivityPool(config ActivityConfig) ([]ActivityPrize, error) {
 func SaveActivityConfig(config ActivityConfig) (ActivityConfig, error) {
 	if _, err := ActivityPool(config); err != nil {
 		return config, err
-	}
-	if len(config.ExchangeRates) > 4096 {
-		return config, common.NewMessage("Invalid parameters")
-	}
-	if config.ExchangeRates != "" {
-		var rates map[string]float64
-		if common.UnmarshalJsonStr(config.ExchangeRates, &rates) != nil {
-			return config, common.NewMessage("Invalid parameters")
-		}
-		for currency, rate := range rates {
-			if len(currency) != 3 || strings.IndexFunc(currency, func(r rune) bool { return r < 'A' || r > 'Z' }) >= 0 || rate <= 0 || rate > 1000000 || math.IsNaN(rate) || math.IsInf(rate, 0) {
-				return config, common.NewMessage("Invalid parameters")
-			}
-		}
 	}
 	if len(config.Contact) > 2000 {
 		return config, common.NewMessage("Invalid parameters")
@@ -272,10 +271,10 @@ func ActivityCheckin(userID int, now time.Time) (*ActivityAccount, error) {
 		if account.LastCheckin != now.In(activityZone).AddDate(0, 0, -1).Format("2006-01-02") {
 			account.Streak = 0
 		}
-		account.Streak = account.Streak%7 + 1
-		minimum, maximum := int64(40), int64(100)
-		if account.Streak == 7 {
-			minimum, maximum = 160, 400
+		account.Streak = account.Streak%ActivityCheckinCycle + 1
+		minimum, maximum := int64(ActivityCheckinMin), int64(ActivityCheckinMax)
+		if account.Streak == ActivityCheckinCycle {
+			minimum, maximum = ActivityCheckinBonusMin, ActivityCheckinBonusMax
 		}
 		bonus, err := activityRandom(maximum - minimum + 1)
 		if err != nil {
@@ -301,7 +300,7 @@ func activityEligibility(tx *gorm.DB, account *ActivityAccount, now time.Time) (
 	if err := tx.Model(&ActivityPayment{}).Select("COALESCE(SUM(paid_cents - refunded_cents), 0)").Where("user_id = ? AND completed_at >= ? AND completed_at <= ?", account.UserID, now.Add(-7*24*time.Hour).Unix(), now.Unix()).Scan(&cents).Error; err != nil {
 		return false, err
 	}
-	account.EligibilityDate, account.Eligible = date, cents >= 1000
+	account.EligibilityDate, account.Eligible = date, cents >= ActivityEligibilityCents
 	return account.Eligible, tx.Save(account).Error
 }
 
@@ -395,10 +394,10 @@ func ActivityDrawOnce(userID int, key string) (*ActivityDraw, error) {
 		if account.DrawDate != date {
 			account.DrawDate, account.DrawCount = date, 0
 		}
-		if account.DrawCount >= 5 {
+		if account.DrawCount >= ActivityDrawLimit {
 			return common.NewMessage("Daily draw limit reached")
 		}
-		if account.Points < 100 {
+		if account.Points < ActivityDrawCost {
 			return common.NewMessage("Insufficient points")
 		}
 		roll, err := activityRandom(10000)
@@ -413,9 +412,14 @@ func ActivityDrawOnce(userID int, key string) (*ActivityDraw, error) {
 			}
 			roll -= int64(candidate.Weight)
 		}
-		guaranteed := account.Pity >= 49
+		guaranteed := account.Pity >= ActivityPityAfter-1
 		if guaranteed && prize.Key != "balance10" {
-			prize = pool[8]
+			for _, candidate := range pool {
+				if candidate.Key == "balance1" {
+					prize = candidate
+					break
+				}
+			}
 		}
 		bonus, err := activityRandom(prize.Max - prize.Min + 1)
 		if err != nil {
@@ -427,7 +431,7 @@ func ActivityDrawOnce(userID int, key string) (*ActivityDraw, error) {
 		if prize.Key == "balance1" || prize.Key == "balance10" {
 			account.Pity = 0
 		}
-		if err = activityChange(tx, account, "points", -100, "draw_cost", key); err != nil {
+		if err = activityChange(tx, account, "points", -ActivityDrawCost, "draw_cost", key); err != nil {
 			return err
 		}
 		result = ActivityDraw{UserID: userID, RequestKey: key, Prize: prize.Key, Amount: amount, Guaranteed: guaranteed, PoolVersion: config.Version, PoolWeights: config.Weights, CreatedAt: now.Unix()}

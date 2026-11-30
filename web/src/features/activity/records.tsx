@@ -180,13 +180,15 @@ export function ActivityRecords(props: {
         id: 'quota',
         header: t('API balance'),
         cell: (row) => (row.quota ? formatQuotaWithCurrency(row.quota) : '—'),
-      },
-      {
+      }
+    )
+    if (props.admin) {
+      columns.push({
         id: 'version',
         header: t('Pool version'),
         cell: (row) => row.pool_version,
-      }
-    )
+      })
+    }
   }
   if (kind === 'orders') {
     columns.push({
@@ -197,7 +199,7 @@ export function ActivityRecords(props: {
     if (props.admin) {
       columns.push({
         id: 'closed',
-        header: t('Time'),
+        header: t('Closed at'),
         cell: (row) => (
           <div>
             {time(row.closed_at)}

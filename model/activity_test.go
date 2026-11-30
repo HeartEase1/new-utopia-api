@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -108,11 +109,20 @@ func TestActivityRechargeFractionRefundAndDailyQualification(t *testing.T) {
 }
 
 func TestActivityVerifiedPaymentDiscountAndCurrency(t *testing.T) {
+	previousRate := operation_setting.USDExchangeRate
+	operation_setting.USDExchangeRate = 7
+	t.Cleanup(func() { operation_setting.USDExchangeRate = previousRate })
 	for _, tc := range []struct {
 		currency, rate string
 		paid, want     int64
 	}{
-		{"CNY", "1", 75, 75}, {"USD", "7", 75, 525}, {"JPY", "", 1000, 0}, {"JPY", "0.05", 1000, 5000}, {"EUR", "8", 100, 800}, {"USD", "7", -1, 0},
+		// CNY counts directly and USD uses the site exchange rate. A checkout
+		// snapshot taken before the activity stopped keeping its own rate table
+		// still values that order.
+		{"CNY", "1", 75, 75}, {"USD", "7", 75, 525}, {"USD", "", 75, 525},
+		// Currencies the site has no rate for are not valued by guesswork.
+		{"JPY", "", 1000, 0}, {"EUR", "", 100, 0},
+		{"JPY", "0.05", 1000, 5000}, {"EUR", "8", 100, 800}, {"USD", "7", -1, 0},
 	} {
 		order := TopUp{Money: 100, PaidCurrency: tc.currency, PaidExchangeRate: tc.rate, PaidCNYCents: 70000}
 		order.ApplyVerifiedActivityPayment([]VerifiedActivityPayment{{Minor: tc.paid, Currency: tc.currency}})
