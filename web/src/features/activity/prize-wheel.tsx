@@ -103,13 +103,15 @@ function SectorIcon(props: {
 
 // The pointer sits at the top; the server-selected sector is rotated under it.
 // The hub is the draw button itself, so the main action sits where the eye is.
+export type WheelPhase = 'idle' | 'charging' | 'spinning' | 'landing' | 'burst'
+
 export function PrizeWheel(props: {
   prizes: Prize[]
   quotaPerBalance: number
   rotation: number
   duration: number
   easing: string
-  spinning: boolean
+  phase: WheelPhase
   hubLabel: string
   hubDetail: string
   hubDisabled: boolean
@@ -118,15 +120,28 @@ export function PrizeWheel(props: {
   const { t } = useTranslation()
   const count = Math.max(1, props.prizes.length)
   const step = 360 / count
+  const moving = props.phase !== 'idle'
+  const tense = props.phase === 'landing'
+  let halo = 'bg-amber-200/30'
+  if (moving) halo = 'bg-amber-300/50 opacity-100'
+  if (tense) halo = 'bg-amber-400/70 opacity-100'
 
   return (
-    <div className='relative mx-auto aspect-square w-full max-w-[270px] sm:max-w-[350px] lg:max-w-[400px]'>
+    <div
+      data-phase={props.phase}
+      className={cn(
+        'relative mx-auto aspect-square w-full max-w-[270px] sm:max-w-[350px] lg:max-w-[400px]',
+        '[@media(max-height:720px)]:max-w-[200px]',
+        props.phase === 'charging' && 'activity-charge',
+        tense && 'activity-tense'
+      )}
+    >
       {/* Soft halo. */}
       <div
         aria-hidden
         className={cn(
           'absolute -inset-2 rounded-full blur-xl transition-opacity duration-500',
-          props.spinning ? 'bg-amber-300/50 opacity-100' : 'bg-amber-200/30'
+          halo
         )}
       />
       {/* Thin ring with marquee dots. */}
@@ -137,21 +152,19 @@ export function PrizeWheel(props: {
         <div className='relative h-full w-full rounded-full bg-white dark:bg-zinc-900'>
           {Array.from({ length: BULBS }, (_, index) => {
             const angle = (index * 360) / BULBS
-            const lit = props.spinning ? index % 2 === 0 : true
+            const lit = moving ? index % 2 === 0 : true
             return (
               <span
                 key={index}
                 className={cn(
                   'absolute size-[1.6%] -translate-x-1/2 -translate-y-1/2 rounded-full transition-colors',
                   lit ? 'bg-amber-400' : 'bg-amber-200',
-                  props.spinning && 'motion-safe:animate-pulse'
+                  moving && 'motion-safe:animate-pulse'
                 )}
                 style={{
                   left: `${50 + 48.4 * Math.sin((angle * Math.PI) / 180)}%`,
                   top: `${50 - 48.4 * Math.cos((angle * Math.PI) / 180)}%`,
-                  animationDelay: props.spinning
-                    ? `${(index % 2) * 300}ms`
-                    : undefined,
+                  animationDelay: moving ? `${(index % 2) * 300}ms` : undefined,
                 }}
               />
             )
@@ -281,6 +294,15 @@ export function PrizeWheel(props: {
         </svg>
       </div>
 
+      {/* Golden ring that flares while the wheel is about to stop. */}
+      <div
+        aria-hidden
+        className={cn(
+          'pointer-events-none absolute inset-[2%] rounded-full ring-2 ring-amber-400/0 transition-shadow duration-300',
+          tense && 'ring-amber-400/70 shadow-[0_0_40px_rgba(251,191,36,0.55)]'
+        )}
+      />
+
       {/* Pointer. */}
       <svg
         aria-hidden
@@ -307,7 +329,7 @@ export function PrizeWheel(props: {
             'relative flex size-[29%] flex-col items-center justify-center rounded-full border-2 border-white bg-gradient-to-b from-amber-400 to-amber-500 text-amber-950 shadow-[0_6px_18px_rgba(120,53,15,0.25),inset_0_1px_0_rgba(255,255,255,0.7)] outline-none transition-transform focus-visible:ring-4 focus-visible:ring-amber-300 dark:text-amber-50',
             !props.hubDisabled &&
               'cursor-pointer hover:scale-105 active:scale-95',
-            props.hubDisabled && !props.spinning && 'opacity-60 grayscale-[0.4]'
+            props.hubDisabled && !moving && 'opacity-60 grayscale-[0.4]'
           )}
         >
           <span className='text-base leading-tight font-bold sm:text-lg'>

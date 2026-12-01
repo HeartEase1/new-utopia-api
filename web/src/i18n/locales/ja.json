@@ -8374,6 +8374,10 @@
     "Thanks": "ハズレ",
     "You won": "おめでとう",
     "{{count}} points": "{{count}}ポイント",
-    "Spin": "回す"
+    "Spin": "回す",
+    "Charging the wheel…": "ルーレットを回しています…",
+    "Spinning…": "回転中…",
+    "Almost there…": "もうすぐ止まります…",
+    "Revealing {{current}} / {{total}}": "発表中 {{current}} / {{total}}"
   }
 }

@@ -8374,6 +8374,10 @@
     "Thanks": "Thanks",
     "You won": "You won",
     "{{count}} points": "{{count}} points",
-    "Spin": "Spin"
+    "Spin": "Spin",
+    "Charging the wheel…": "Charging the wheel…",
+    "Spinning…": "Spinning…",
+    "Almost there…": "Almost there…",
+    "Revealing {{current}} / {{total}}": "Revealing {{current}} / {{total}}"
   }
 }

@@ -28,8 +28,9 @@ function readMuted() {
   }
 }
 
-// Tones are synthesized instead of shipped as audio files. The context is
-// created inside the click that starts a draw, so autoplay policy is satisfied.
+// All effects are synthesized with WebAudio, so the build ships no audio files
+// and the whole draw reacts in real time. The context is created inside the
+// click that starts a draw, which satisfies autoplay policy.
 export function useDrawSound() {
   const [muted, setMuted] = useState(readMuted)
   const contextRef = useRef<AudioContext | null>(null)
@@ -52,30 +53,76 @@ export function useDrawSound() {
       audio: AudioContext,
       frequency: number,
       duration: number,
-      options: { type?: OscillatorType; gain?: number; delay?: number } = {}
+      options: {
+        type?: OscillatorType
+        gain?: number
+        delay?: number
+        slideTo?: number
+      } = {}
     ) => {
       const start = audio.currentTime + (options.delay ?? 0)
       const oscillator = audio.createOscillator()
       const envelope = audio.createGain()
       oscillator.type = options.type ?? 'triangle'
       oscillator.frequency.setValueAtTime(frequency, start)
-      envelope.gain.setValueAtTime(0, start)
-      envelope.gain.linearRampToValueAtTime(options.gain ?? 0.06, start + 0.01)
+      if (options.slideTo) {
+        oscillator.frequency.exponentialRampToValueAtTime(
+          options.slideTo,
+          start + duration
+        )
+      }
+      envelope.gain.setValueAtTime(0.0001, start)
+      envelope.gain.exponentialRampToValueAtTime(
+        options.gain ?? 0.06,
+        start + 0.012
+      )
       envelope.gain.exponentialRampToValueAtTime(0.0001, start + duration)
       oscillator.connect(envelope).connect(audio.destination)
       oscillator.start(start)
-      oscillator.stop(start + duration)
+      oscillator.stop(start + duration + 0.02)
     },
     []
   )
 
+  // Short click for each sector the pointer passes. `edge` marks the last one.
   const tick = useCallback(
-    (final: boolean) => {
+    (edge = false) => {
       const audio = context()
       if (!audio) return
-      tone(audio, final ? 1046 : 720, final ? 0.18 : 0.06, {
-        gain: final ? 0.08 : 0.035,
+      tone(audio, edge ? 1180 : 760, edge ? 0.16 : 0.045, {
+        gain: edge ? 0.09 : 0.03,
       })
+    },
+    [context, tone]
+  )
+
+  // Rising tone that carries the suspense before the wheel stops.
+  const riser = useCallback(
+    (duration: number, intense: boolean) => {
+      const audio = context()
+      if (!audio) return
+      tone(audio, intense ? 220 : 300, duration / 1000, {
+        type: 'sawtooth',
+        gain: intense ? 0.035 : 0.022,
+        slideTo: intense ? 880 : 620,
+      })
+    },
+    [context, tone]
+  )
+
+  // Low thud when the pointer lands.
+  const impact = useCallback(
+    (tier: number) => {
+      const audio = context()
+      if (!audio) return
+      tone(audio, tier >= 2 ? 90 : 120, 0.22, {
+        type: 'sine',
+        gain: 0.16,
+        slideTo: 45,
+      })
+      if (tier >= 2) {
+        tone(audio, 240, 0.3, { type: 'triangle', gain: 0.05, delay: 0.03 })
+      }
     },
     [context, tone]
   )
@@ -84,14 +131,25 @@ export function useDrawSound() {
     (tier: number) => {
       const audio = context()
       if (!audio || tier <= 0) return
-      const notes = tier >= 3 ? [523, 659, 784, 1046, 1318] : [523, 659, 784]
+      const notes =
+        tier >= 3 ? [523, 659, 784, 1046, 1318, 1568] : [523, 659, 784]
       notes.forEach((frequency, index) =>
-        tone(audio, frequency, 0.5, {
+        tone(audio, frequency, 0.55, {
           type: 'sine',
           gain: 0.07,
-          delay: index * 0.09,
+          delay: index * 0.085,
         })
       )
+      // Sparkle above the chord for the two highest tiers.
+      if (tier >= 2) {
+        ;[2093, 2637, 3136].forEach((frequency, index) =>
+          tone(audio, frequency, 0.25, {
+            type: 'triangle',
+            gain: 0.03,
+            delay: 0.42 + index * 0.06,
+          })
+        )
+      }
     },
     [context, tone]
   )
@@ -108,5 +166,11 @@ export function useDrawSound() {
     })
   }, [])
 
-  return { muted, toggle, tick, win }
+  return { muted, toggle, tick, riser, impact, win }
+}
+
+// Haptics are best effort: desktop browsers and iOS Safari simply ignore them.
+export function haptic(pattern: number | number[]) {
+  const vibrate = navigator.vibrate?.bind(navigator)
+  if (vibrate) vibrate(pattern)
 }

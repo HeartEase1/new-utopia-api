@@ -8374,6 +8374,10 @@
     "Thanks": "Спасибо",
     "You won": "Вы выиграли",
     "{{count}} points": "{{count}} баллов",
-    "Spin": "Крутить"
+    "Spin": "Крутить",
+    "Charging the wheel…": "Раскручиваем колесо…",
+    "Spinning…": "Колесо крутится…",
+    "Almost there…": "Ещё чуть-чуть…",
+    "Revealing {{current}} / {{total}}": "Открывается {{current}} / {{total}}"
   }
 }

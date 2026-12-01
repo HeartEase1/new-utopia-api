@@ -8374,6 +8374,10 @@
     "Thanks": "Cảm ơn",
     "You won": "Bạn đã trúng",
     "{{count}} points": "{{count}} điểm",
-    "Spin": "Quay"
+    "Spin": "Quay",
+    "Charging the wheel…": "Đang nạp lực…",
+    "Spinning…": "Đang quay…",
+    "Almost there…": "Sắp dừng…",
+    "Revealing {{current}} / {{total}}": "Đang mở {{current}} / {{total}}"
   }
 }

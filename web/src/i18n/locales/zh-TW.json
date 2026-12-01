@@ -8374,6 +8374,10 @@
     "Thanks": "謝謝參與",
     "You won": "恭喜獲得",
     "{{count}} points": "{{count}} 積分",
-    "Spin": "抽獎"
+    "Spin": "抽獎",
+    "Charging the wheel…": "蓄力中…",
+    "Spinning…": "旋轉中…",
+    "Almost there…": "快要停了…",
+    "Revealing {{current}} / {{total}}": "正在揭曉 {{current}} / {{total}}"
   }
 }
