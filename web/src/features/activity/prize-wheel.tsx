@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Coins, Sparkles, Wallet } from 'lucide-react'
+import { useEffect, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { formatQuotaWithCurrency } from '@/lib/currency'
@@ -100,14 +101,13 @@ function SectorIcon(props: {
 
 // The pointer sits at the top; the server-selected sector is rotated under it.
 // The hub is the draw button itself, so the main action sits where the eye is.
-export type WheelPhase = 'idle' | 'charging' | 'spinning' | 'landing' | 'burst'
+export type WheelPhase = 'idle' | 'spinning' | 'landing' | 'burst'
 
 export function PrizeWheel(props: {
   prizes: Prize[]
   quotaPerBalance: number
   rotation: number
-  duration: number
-  easing: string
+  faceRef: RefObject<HTMLDivElement | null>
   phase: WheelPhase
   hubLabel: string
   hubDetail: string
@@ -123,13 +123,20 @@ export function PrizeWheel(props: {
   if (moving) halo = 'bg-amber-300/50 opacity-100'
   if (tense) halo = 'bg-amber-400/70 opacity-100'
 
+  // The parent animates the face imperatively (one continuous rAF landing); this
+  // effect only puts the face back on the settled angle after a re-render, such
+  // as the impact remount.
+  useEffect(() => {
+    const node = props.faceRef.current
+    if (node) node.style.transform = `rotate(${props.rotation}deg)`
+  }, [props.faceRef, props.rotation])
+
   return (
     <div
       data-phase={props.phase}
       className={cn(
         'relative mx-auto aspect-square w-full max-w-[270px] sm:max-w-[350px] lg:max-w-[400px]',
         '[@media(max-height:720px)]:max-w-[200px]',
-        props.phase === 'charging' && 'activity-charge',
         tense && 'activity-tense'
       )}
     >
@@ -169,15 +176,10 @@ export function PrizeWheel(props: {
         </div>
       </div>
 
-      {/* Rotating face. */}
+      {/* Rotating face. Its transform is driven frame by frame by the parent. */}
       <div
+        ref={props.faceRef}
         className='absolute inset-[7%] rounded-full will-change-transform'
-        style={{
-          transform: `rotate(${props.rotation}deg)`,
-          transitionDuration: `${props.duration}ms`,
-          transitionTimingFunction: props.easing,
-          transitionProperty: 'transform',
-        }}
       >
         <svg
           viewBox={`0 0 ${SIZE} ${SIZE}`}

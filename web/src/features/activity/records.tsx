@@ -40,6 +40,7 @@ import { useDebounce } from '@/hooks/use-debounce'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
+import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -371,34 +372,52 @@ export function ActivityRecords(props: {
           )}
         </div>
       )}
+      <div className='flex items-center justify-between gap-2'>
+        <span className='text-muted-foreground text-xs'>
+          {t('Page {{page}}', { page })}
+        </span>
+        <div className='flex gap-2'>
+          <Button
+            variant='outline'
+            size='sm'
+            disabled={page === 1 || query.isFetching}
+            onClick={() => setPage(page - 1)}
+          >
+            {t('Previous')}
+          </Button>
+          <Button
+            variant='outline'
+            size='sm'
+            disabled={
+              !query.data || query.data.length <= 30 || query.isFetching
+            }
+            onClick={() => setPage(page + 1)}
+          >
+            {t('Next')}
+          </Button>
+        </div>
+      </div>
       {query.isPending && <LoadingState />}
       {query.isError && <ErrorState onRetry={() => void query.refetch()} />}
       {query.data && (
-        <StaticDataTable
-          data={query.data.slice(0, 30)}
-          columns={columns}
-          getRowKey={(row) => row.id}
-          emptyContent={t('No reward records yet')}
-        />
+        // The list scrolls inside its own frame: a long history never stretches
+        // the page, and the page keeps scrolling once the list reaches its end.
+        <div
+          className={cn(
+            'overscroll-contain overflow-auto rounded-md border',
+            props.compact ? 'max-h-72' : 'max-h-[22rem]'
+          )}
+        >
+          <StaticDataTable
+            className='overflow-visible rounded-none border-0'
+            tableClassName='[&_thead_th]:bg-background [&_thead_th]:sticky [&_thead_th]:top-0 [&_thead_th]:z-10'
+            data={query.data.slice(0, 30)}
+            columns={columns}
+            getRowKey={(row) => row.id}
+            emptyContent={t('No reward records yet')}
+          />
+        </div>
       )}
-      <div className='flex justify-end gap-2'>
-        <Button
-          variant='outline'
-          size='sm'
-          disabled={page === 1 || query.isFetching}
-          onClick={() => setPage(page - 1)}
-        >
-          {t('Previous')}
-        </Button>
-        <Button
-          variant='outline'
-          size='sm'
-          disabled={!query.data || query.data.length <= 30 || query.isFetching}
-          onClick={() => setPage(page + 1)}
-        >
-          {t('Next')}
-        </Button>
-      </div>
     </div>
   )
 }
