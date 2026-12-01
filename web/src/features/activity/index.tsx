@@ -90,7 +90,7 @@ export function ActivityCenter() {
               <Button
                 key={item.key}
                 variant='outline'
-                className='h-auto justify-start rounded-xl p-4 sm:p-6'
+                className='h-auto justify-start rounded-xl p-3 sm:p-5'
                 onClick={() => {
                   setAsset(item.key)
                   setTab('records')
@@ -101,7 +101,7 @@ export function ActivityCenter() {
                   <span className='text-muted-foreground block text-xs'>
                     {t(item.name)}
                   </span>
-                  <span className='block text-2xl font-semibold tabular-nums'>
+                  <span className='block text-xl font-semibold tabular-nums sm:text-2xl'>
                     {formatNumber(item.value, locale)}
                   </span>
                 </span>
@@ -127,7 +127,7 @@ export function ActivityCenter() {
                   )}
                 </p>
               )}
-            <p className='text-muted-foreground text-sm'>
+            <p className='text-muted-foreground hidden text-sm sm:block'>
               {t('Every CNY 1 recharged earns {{count}} points', {
                 count: data.rules.points_per_cny,
               })}

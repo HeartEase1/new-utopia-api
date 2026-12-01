@@ -209,10 +209,8 @@ it('retries a timed-out draw with the same key and reveals the returned prize', 
     .mockResolvedValueOnce({ data: { success: true, data: [draw] } })
   const user = userEvent.setup()
   await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
-  await user.click(screen.getByRole('button', { name: 'Draw · 100 points' }))
-  await user.click(
-    await screen.findByRole('button', { name: 'Draw · 100 points' })
-  )
+  await user.click(screen.getByRole('button', { name: /Single draw/ }))
+  await user.click(await screen.findByRole('button', { name: /Single draw/ }))
   expect(await screen.findByRole('status')).toHaveTextContent('+3 Shop coins')
   expect(post.mock.calls[0][1]).toEqual(post.mock.calls[1][1])
 })
@@ -246,13 +244,17 @@ it('sends one request for a ten-draw and reveals every prize', async () => {
     .mockResolvedValue({ data: { success: true, data: draws } })
   const user = userEvent.setup()
   await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
-  await user.click(screen.getByRole('button', { name: /Draw ten times/ }))
+  await user.click(screen.getByRole('button', { name: /Ten-draw/ }))
   expect(post).toHaveBeenCalledExactlyOnceWith('/api/activity/draw', {
     request_key: expect.any(String),
     count: 10,
   })
-  expect(await screen.findByRole('status')).toHaveTextContent('+450 Points')
-  expect(screen.getAllByText('+50')).toHaveLength(9)
+  const dialog = await screen.findByRole('dialog')
+  expect(within(dialog).getByRole('status')).toHaveTextContent('+450 Points')
+  expect(within(dialog).getAllByText('+50')).toHaveLength(9)
+  expect(dialog).toHaveTextContent('Big win!')
+  // The same results also sit right under the wheel, without scrolling.
+  expect(screen.getAllByText('+50')).toHaveLength(18)
 })
 
 it('disables the ten-draw when today has fewer than ten draws left', async () => {
@@ -271,11 +273,9 @@ it('disables the ten-draw when today has fewer than ten draws left', async () =>
   })
   const user = userEvent.setup()
   await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
-  expect(screen.getByRole('button', { name: /Draw ten times/ })).toBeDisabled()
+  expect(screen.getByRole('button', { name: /Ten-draw/ })).toBeDisabled()
   expect(screen.getByText('A ten-draw needs 10 draws left today')).toBeVisible()
-  expect(
-    screen.getByRole('button', { name: 'Draw · 100 points' })
-  ).toBeEnabled()
+  expect(screen.getByRole('button', { name: /Single draw/ })).toBeEnabled()
 })
 
 it('explains why the draw is unavailable instead of only disabling the button', async () => {
@@ -297,9 +297,7 @@ it('explains why the draw is unavailable instead of only disabling the button', 
   expect(screen.getByRole('note')).toHaveTextContent(
     'You need 100 points to draw'
   )
-  expect(
-    screen.getByRole('button', { name: 'Draw · 100 points' })
-  ).toBeDisabled()
+  expect(screen.getByRole('button', { name: /Single draw/ })).toBeDisabled()
 })
 
 it.each([
@@ -324,9 +322,7 @@ it.each([
     })
     const user = userEvent.setup()
     await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
-    expect(
-      screen.getByRole('button', { name: 'Draw · 100 points' })
-    ).toBeEnabled()
+    expect(screen.getByRole('button', { name: /Single draw/ })).toBeEnabled()
     await user.click(await screen.findByRole('tab', { name: 'Coin shop' }))
     expect(screen.getByRole('button', { name: 'Redeem product' })).toBeEnabled()
     expect(
@@ -340,9 +336,7 @@ it('blocks draws and redemptions after today’s confirmed eligibility rejection
   setup.status.account.eligible = false
   const user = userEvent.setup()
   await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
-  expect(
-    screen.getByRole('button', { name: 'Draw · 100 points' })
-  ).toBeDisabled()
+  expect(screen.getByRole('button', { name: /Single draw/ })).toBeDisabled()
   await user.click(await screen.findByRole('tab', { name: 'Coin shop' }))
   expect(screen.getByRole('button', { name: 'Redeem product' })).toBeDisabled()
 })
@@ -416,13 +410,14 @@ it('reveals every ten-draw result immediately when the animation is skipped', as
   })
   const user = userEvent.setup()
   await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
-  await user.click(screen.getByRole('button', { name: /Draw ten times/ }))
+  await user.click(screen.getByRole('button', { name: /Ten-draw/ }))
   await user.click(
     await screen.findByRole('button', { name: 'Skip animation' })
   )
   expect(screen.queryByRole('button', { name: 'Skip animation' })).toBeNull()
-  expect(screen.getAllByText('+50')).toHaveLength(10)
-  expect(await screen.findByRole('status')).toHaveTextContent('+500 Points')
+  const dialog = await screen.findByRole('dialog')
+  expect(within(dialog).getAllByText('+50')).toHaveLength(10)
+  expect(within(dialog).getByRole('status')).toHaveTextContent('+500 Points')
 })
 
 it('shows only masked recent wins and falls back to the real total', async () => {
@@ -458,9 +453,7 @@ it('keeps history accessible when the activity is paused', async () => {
   setup.status.config.enabled = false
   const user = userEvent.setup()
   await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
-  expect(
-    screen.getByRole('button', { name: 'Draw · 100 points' })
-  ).toBeDisabled()
+  expect(screen.getByRole('button', { name: /Single draw/ })).toBeDisabled()
   expect(screen.getByRole('note')).toHaveTextContent('Drawing is paused')
   await user.click(screen.getByRole('tab', { name: 'Reward history' }))
   expect(screen.getByRole('combobox', { name: 'Record type' })).toBeVisible()
@@ -523,7 +516,7 @@ it('uses the server prize with reduced motion and sends no reward fields', async
   })
   const user = userEvent.setup()
   await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
-  await user.click(screen.getByRole('button', { name: 'Draw · 100 points' }))
+  await user.click(screen.getByRole('button', { name: /Single draw/ }))
   expect(await screen.findByRole('status')).toHaveTextContent('This round')
   expect(post).toHaveBeenCalledExactlyOnceWith('/api/activity/draw', {
     request_key: expect.any(String),
@@ -539,10 +532,10 @@ it('reports a server rejection and restores the draw button', async () => {
   })
   const user = userEvent.setup()
   await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
-  await user.click(screen.getByRole('button', { name: 'Draw · 100 points' }))
+  await user.click(screen.getByRole('button', { name: /Single draw/ }))
   await waitFor(() => expect(notification).toHaveBeenCalled())
   expect(
-    await screen.findByRole('button', { name: 'Draw · 100 points' })
+    await screen.findByRole('button', { name: /Single draw/ })
   ).toBeEnabled()
   expect(screen.queryByRole('status')).not.toBeInTheDocument()
 })
@@ -572,10 +565,8 @@ it('blocks extra clicks while spinning and finishes when the animation is skippe
   })
   const user = userEvent.setup()
   await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
-  await user.click(screen.getByRole('button', { name: 'Draw · 100 points' }))
-  const spinButton = await screen.findByRole('button', {
-    name: 'Draw · 100 points',
-  })
+  await user.click(screen.getByRole('button', { name: /Single draw/ }))
+  const spinButton = await screen.findByRole('button', { name: /Single draw/ })
   expect(spinButton).toBeDisabled()
   await user.click(spinButton)
   expect(post).toHaveBeenCalledTimes(1)
@@ -583,8 +574,27 @@ it('blocks extra clicks while spinning and finishes when the animation is skippe
     await screen.findByRole('button', { name: 'Skip animation' })
   )
   expect(screen.queryByRole('button', { name: 'Skip animation' })).toBeNull()
-  expect(await screen.findByRole('status')).toHaveTextContent('This round')
-  expect(
-    screen.getByRole('button', { name: 'Draw · 100 points' })
-  ).toBeEnabled()
+  const dialog = await screen.findByRole('dialog')
+  expect(within(dialog).getByRole('status')).toHaveTextContent('This round')
+  await user.click(within(dialog).getByRole('button', { name: 'Collect' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(screen.getByRole('button', { name: /Single draw/ })).toBeEnabled()
+})
+
+it('lists the eligibility, cost, limit and guarantee rules with live numbers', async () => {
+  fixture()
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Draw rules and probabilities' })
+  )
+  const dialog = await screen.findByRole('dialog')
+  expect(dialog).toHaveTextContent(
+    'recharge at least CNY 10 in the last 7 days'
+  )
+  expect(dialog).toHaveTextContent('each draw uses 100 points')
+  expect(dialog).toHaveTextContent('A ten-draw uses 1,000 points')
+  expect(dialog).toHaveTextContent('up to 10 draws per day')
+  expect(dialog).toHaveTextContent('if your last 49 draws')
+  expect(within(dialog).getByText('0.01%')).toBeVisible()
 })

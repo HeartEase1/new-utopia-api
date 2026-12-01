@@ -76,15 +76,19 @@ export function WinnerTicker(props: { data?: Winners }) {
     )
   }
   return (
-    <div className='bg-muted/40 flex items-center gap-3 overflow-hidden rounded-lg border px-3 py-2'>
+    <div className='bg-muted/40 flex items-center gap-3 rounded-lg border px-3 py-2'>
       <span className='text-muted-foreground inline-flex shrink-0 items-center gap-1.5 text-xs font-medium'>
         <Trophy className='size-3.5 text-amber-500' aria-hidden />
         {t('Recent big wins')}
       </span>
-      <div className='activity-marquee relative flex min-w-0 flex-1 gap-8'>
-        <div className='flex shrink-0 gap-8'>{row}</div>
-        <div className='flex shrink-0 gap-8' aria-hidden>
-          {row}
+      {/* The track scrolls inside its own clipped viewport, so names never
+          slide underneath the label; both edges fade out. */}
+      <div className='min-w-0 flex-1 overflow-hidden [mask-image:linear-gradient(to_right,transparent,black_24px,black_calc(100%-24px),transparent)]'>
+        <div className='activity-marquee flex w-max'>
+          <div className='flex shrink-0 gap-8 pr-8'>{row}</div>
+          <div className='flex shrink-0 gap-8 pr-8' aria-hidden>
+            {row}
+          </div>
         </div>
       </div>
     </div>

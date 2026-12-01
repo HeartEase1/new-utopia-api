@@ -147,7 +147,7 @@ export function Celebration(props: { tier: number; nonce: number }) {
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      className='pointer-events-none fixed inset-0 z-50'
+      className='pointer-events-none fixed inset-0 z-[60]'
     />
   )
 }

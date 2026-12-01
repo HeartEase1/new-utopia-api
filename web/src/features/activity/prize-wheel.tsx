@@ -16,9 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Gift } from 'lucide-react'
+import { Coins, Sparkles, Wallet } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { formatQuotaWithCurrency } from '@/lib/currency'
 import { cn } from '@/lib/utils'
 
 import type { Prize } from './api'
@@ -26,23 +27,14 @@ import { prizeLabels } from './labels'
 
 const SIZE = 400
 const CENTER = SIZE / 2
-const HUB = 66
-const BULBS = 24
+const RADIUS = 192
+const BULBS = 16
+// Vertical middle of a label drawn above the center, before rotation.
+const LABEL_MIDDLE = 73
 
-// Two shades per asset keep neighbouring sectors distinguishable even when two
-// prizes of the same kind sit next to each other.
-const FILLS: Record<string, [string, string]> = {
-  points: ['#fef3c7', '#fde68a'],
-  coins: ['#ffedd5', '#fed7aa'],
-  balance: ['#d1fae5', '#a7f3d0'],
-  none: ['#f1f5f9', '#e2e8f0'],
-}
-const INKS: Record<string, string> = {
-  points: '#92400e',
-  coins: '#9a3412',
-  balance: '#065f46',
-  none: '#475569',
-}
+// Rare prizes are the only ones filled with gold, so the eye finds the jackpot
+// at once while everything else stays quiet against the console background.
+const JACKPOTS = new Set(['balance1', 'balance10', 'coins_large'])
 
 function point(angleDegrees: number, radius: number) {
   const radians = (angleDegrees * Math.PI) / 180
@@ -52,225 +44,279 @@ function point(angleDegrees: number, radius: number) {
   }
 }
 
-function sectorPath(from: number, to: number, radius: number) {
-  const start = point(from, radius)
-  const end = point(to, radius)
+function sectorPath(from: number, to: number) {
+  const start = point(from, RADIUS)
+  const end = point(to, RADIUS)
   const largeArc = to - from > 180 ? 1 : 0
-  return `M${CENTER} ${CENTER}L${start.x} ${start.y}A${radius} ${radius} 0 ${largeArc} 1 ${end.x} ${end.y}Z`
+  return `M${CENTER} ${CENTER}L${start.x} ${start.y}A${RADIUS} ${RADIUS} 0 ${largeArc} 1 ${end.x} ${end.y}Z`
 }
 
-// The pointer sits at the top, so the server-selected sector is rotated into
-// that position while the wheel keeps spinning forward.
+// Labels in the lower half are turned upright once the wheel rests, so nothing
+// has to be read upside down. The flip follows the target rotation, so it
+// happens during the spin while the face is moving anyway.
+function upsideDown(angle: number, rotation: number) {
+  const screen = (((angle + rotation) % 360) + 360) % 360
+  return screen > 100 && screen < 260
+}
+
+function sectorText(
+  prize: Prize,
+  quotaPerBalance: number,
+  t: (key: string) => string
+) {
+  if (prize.key === 'none') return { value: t('Thanks'), unit: '' }
+  if (prize.asset === 'coins') {
+    return { value: `${prize.min}-${prize.max}`, unit: t('Coins') }
+  }
+  if (prize.asset === 'balance') {
+    // Show exactly what is credited, in the site's own display currency.
+    const value =
+      quotaPerBalance > 0
+        ? formatQuotaWithCurrency((quotaPerBalance * prize.min) / 10)
+        : String(prize.min / 10)
+    return { value, unit: t('Balance') }
+  }
+  return { value: String(prize.min), unit: t('Points') }
+}
+
+function SectorIcon(props: {
+  asset: string
+  color: string
+  x: number
+  y: number
+}) {
+  let Icon = Sparkles
+  if (props.asset === 'coins') Icon = Coins
+  if (props.asset === 'balance') Icon = Wallet
+  return (
+    <Icon
+      x={props.x}
+      y={props.y}
+      size={20}
+      color={props.color}
+      strokeWidth={2}
+      opacity={0.7}
+      aria-hidden
+    />
+  )
+}
+
+// The pointer sits at the top; the server-selected sector is rotated under it.
+// The hub is the draw button itself, so the main action sits where the eye is.
 export function PrizeWheel(props: {
   prizes: Prize[]
+  quotaPerBalance: number
   rotation: number
   duration: number
   easing: string
   spinning: boolean
-  remaining: number
+  hubLabel: string
+  hubDetail: string
+  hubDisabled: boolean
+  onHubClick: () => void
 }) {
   const { t } = useTranslation()
   const count = Math.max(1, props.prizes.length)
   const step = 360 / count
-  const landedIndex =
-    count > 0
-      ? ((Math.round(-props.rotation / step) % count) + count) % count
-      : 0
-  const landedKey = props.spinning ? null : props.prizes[landedIndex]?.key
 
   return (
-    <div className='relative mx-auto w-full max-w-[360px] py-4'>
+    <div className='relative mx-auto aspect-square w-full max-w-[270px] sm:max-w-[350px] lg:max-w-[400px]'>
+      {/* Soft halo. */}
       <div
         aria-hidden
         className={cn(
-          'absolute inset-0 rounded-full blur-2xl transition-opacity duration-500',
-          props.spinning ? 'bg-amber-400/30 opacity-100' : 'bg-amber-500/10'
+          'absolute -inset-2 rounded-full blur-xl transition-opacity duration-500',
+          props.spinning ? 'bg-amber-300/50 opacity-100' : 'bg-amber-200/30'
         )}
       />
-      <div className='relative aspect-square'>
-        <svg
-          viewBox={`0 0 ${SIZE} ${SIZE}`}
-          className='absolute inset-0 h-full w-full drop-shadow-2xl'
-          aria-hidden
-        >
-          <defs>
-            <linearGradient id='activity-rim' x1='0' y1='0' x2='0' y2='1'>
-              <stop offset='0%' stopColor='#fbbf24' />
-              <stop offset='45%' stopColor='#b45309' />
-              <stop offset='100%' stopColor='#7c2d12' />
-            </linearGradient>
-          </defs>
-          <circle cx={CENTER} cy={CENTER} r={196} fill='url(#activity-rim)' />
-          <circle
-            cx={CENTER}
-            cy={CENTER}
-            r={188}
-            fill='none'
-            stroke='#7c2d12'
-            strokeOpacity='0.45'
-            strokeWidth='2'
-          />
+      {/* Thin ring with marquee dots. */}
+      <div
+        aria-hidden
+        className='absolute inset-0 rounded-full bg-gradient-to-b from-amber-200 to-amber-400 p-[2.5%] shadow-lg shadow-amber-900/10 dark:from-amber-500/60 dark:to-amber-700/60'
+      >
+        <div className='relative h-full w-full rounded-full bg-white dark:bg-zinc-900'>
           {Array.from({ length: BULBS }, (_, index) => {
-            const bulb = point((index * 360) / BULBS, 195)
-            const on = props.spinning ? index % 2 === 0 : index % 3 === 0
+            const angle = (index * 360) / BULBS
+            const lit = props.spinning ? index % 2 === 0 : true
             return (
-              <circle
+              <span
                 key={index}
-                cx={bulb.x}
-                cy={bulb.y}
-                r={4.2}
-                fill={on ? '#fffbeb' : '#fcd34d'}
-                className={cn(props.spinning && 'motion-safe:animate-pulse')}
-                style={
-                  props.spinning
-                    ? { animationDelay: `${(index % 4) * 120}ms` }
-                    : undefined
-                }
+                className={cn(
+                  'absolute size-[1.6%] -translate-x-1/2 -translate-y-1/2 rounded-full transition-colors',
+                  lit ? 'bg-amber-400' : 'bg-amber-200',
+                  props.spinning && 'motion-safe:animate-pulse'
+                )}
+                style={{
+                  left: `${50 + 48.4 * Math.sin((angle * Math.PI) / 180)}%`,
+                  top: `${50 - 48.4 * Math.cos((angle * Math.PI) / 180)}%`,
+                  animationDelay: props.spinning
+                    ? `${(index % 2) * 300}ms`
+                    : undefined,
+                }}
               />
             )
           })}
-        </svg>
+        </div>
+      </div>
 
-        <div
-          className='absolute inset-[6.5%] overflow-hidden rounded-full shadow-[inset_0_2px_18px_rgba(120,53,15,0.45)] will-change-transform'
-          style={{
-            transform: `rotate(${props.rotation}deg)`,
-            transitionDuration: `${props.duration}ms`,
-            transitionTimingFunction: props.easing,
-            transitionProperty: 'transform',
-          }}
+      {/* Rotating face. */}
+      <div
+        className='absolute inset-[7%] rounded-full will-change-transform'
+        style={{
+          transform: `rotate(${props.rotation}deg)`,
+          transitionDuration: `${props.duration}ms`,
+          transitionTimingFunction: props.easing,
+          transitionProperty: 'transform',
+        }}
+      >
+        <svg
+          viewBox={`0 0 ${SIZE} ${SIZE}`}
+          role='img'
+          aria-label={t('Prize pool')}
+          className='h-full w-full drop-shadow-sm'
         >
-          <svg
-            viewBox={`0 0 ${SIZE} ${SIZE}`}
-            role='img'
-            aria-label={t('Prize pool')}
-            className='h-full w-full'
-          >
-            {props.prizes.map((prize, index) => {
-              const angle = index * step
-              const from = angle - step / 2
-              const to = angle + step / 2
-              const fills = FILLS[prize.asset] ?? FILLS.none
-              const ink = INKS[prize.asset] ?? INKS.none
-              const fill = fills[index % 2]
-              const label = t(prizeLabels[prize.key] ?? prize.key)
-              const dot = point(angle, 168)
-              let value = String(prize.min)
-              let unit = t('Points')
-              if (prize.key === 'none') {
-                value = '✦'
-                unit = t('Better luck next time')
-              } else if (prize.asset === 'coins') {
-                value = `${prize.min}–${prize.max}`
-                unit = t('Shop coins')
-              } else if (prize.asset === 'balance') {
-                value = String(prize.min / 10)
-                unit = t('Balance')
-              }
-              const highlighted = landedKey === prize.key
-              return (
-                <g key={prize.key}>
-                  <title>{label}</title>
+          <defs>
+            <linearGradient id='wheel-gold' x1='0' y1='0' x2='0' y2='1'>
+              <stop offset='0%' stopColor='#fbbf24' />
+              <stop offset='100%' stopColor='#f59e0b' />
+            </linearGradient>
+            <radialGradient id='wheel-inner' cx='50%' cy='45%' r='60%'>
+              <stop offset='60%' stopColor='#ffffff' stopOpacity='0' />
+              <stop offset='100%' stopColor='#000000' stopOpacity='0.05' />
+            </radialGradient>
+          </defs>
+          {props.prizes.map((prize, index) => {
+            const angle = index * step
+            const jackpot = JACKPOTS.has(prize.key)
+            const empty = prize.key === 'none'
+            let fill = index % 2 === 0 ? '#ffffff' : '#fff7ed'
+            if (jackpot) fill = 'url(#wheel-gold)'
+            if (empty) fill = '#f8fafc'
+            let ink = '#92400e'
+            if (jackpot) ink = '#431407'
+            if (empty) ink = '#94a3b8'
+            const text = sectorText(prize, props.quotaPerBalance, t)
+            return (
+              <g key={prize.key}>
+                <title>{t(prizeLabels[prize.key] ?? prize.key)}</title>
+                {count === 1 ? (
+                  <circle cx={CENTER} cy={CENTER} r={RADIUS} fill={fill} />
+                ) : (
                   <path
-                    d={
-                      count === 1
-                        ? `M${CENTER} ${CENTER - 196}a196 196 0 1 1 0 392a196 196 0 1 1 0 -392Z`
-                        : sectorPath(from, to, 200)
-                    }
+                    d={sectorPath(angle - step / 2, angle + step / 2)}
                     fill={fill}
-                    stroke='#fffbeb'
-                    strokeWidth='1.5'
+                    stroke='#fde68a'
+                    strokeWidth='1'
                   />
-                  <path
-                    d={sectorPath(from + step * 0.06, to - step * 0.06, 198)}
-                    fill='#ffffff'
-                    fillOpacity={highlighted ? 0.5 : 0.22}
-                  />
-                  <circle
-                    cx={dot.x}
-                    cy={dot.y}
-                    r={highlighted ? 11 : 8}
-                    fill={ink}
-                    fillOpacity={highlighted ? 0.95 : 0.55}
-                  />
+                )}
+                <g
+                  transform={`rotate(${angle} ${CENTER} ${CENTER})`}
+                  textAnchor='middle'
+                  fill={ink}
+                >
                   <g
-                    transform={`rotate(${angle} ${CENTER} ${CENTER})`}
-                    fill={ink}
-                    textAnchor='middle'
+                    transform={
+                      upsideDown(angle, props.rotation)
+                        ? `rotate(180 ${CENTER} ${LABEL_MIDDLE})`
+                        : undefined
+                    }
                   >
-                    <text x={CENTER} y={96} fontSize='25' fontWeight='800'>
-                      {value}
-                    </text>
-                    <text
-                      x={CENTER}
-                      y={113}
-                      fontSize='10'
-                      fontWeight='600'
-                      opacity='0.85'
-                      textLength={unit.length > 8 ? 56 : undefined}
-                      lengthAdjust='spacingAndGlyphs'
-                    >
-                      {unit}
-                    </text>
+                    {empty ? (
+                      <text
+                        x={CENTER}
+                        y={LABEL_MIDDLE + 5}
+                        fontSize='17'
+                        fontWeight='600'
+                      >
+                        {text.value}
+                      </text>
+                    ) : (
+                      <>
+                        <text
+                          x={CENTER}
+                          y={52}
+                          fontSize={text.value.length > 4 ? 18 : 22}
+                          fontWeight='700'
+                        >
+                          {text.value}
+                        </text>
+                        <text
+                          x={CENTER}
+                          y={69}
+                          fontSize='11'
+                          fontWeight='500'
+                          opacity='0.7'
+                        >
+                          {text.unit}
+                        </text>
+                        <SectorIcon
+                          asset={prize.asset}
+                          color={ink}
+                          x={CENTER - 10}
+                          y={79}
+                        />
+                      </>
+                    )}
                   </g>
                 </g>
-              )
-            })}
-            <circle
-              cx={CENTER}
-              cy={CENTER}
-              r={HUB + 6}
-              fill='#fffbeb'
-              fillOpacity='0.55'
-            />
-          </svg>
-        </div>
-
-        <div
-          aria-hidden
-          className='pointer-events-none absolute inset-[6.5%] rounded-full bg-[radial-gradient(circle_at_50%_22%,rgba(255,255,255,0.38),transparent_58%)]'
-        />
-        <div
-          aria-hidden
-          className={cn(
-            'pointer-events-none absolute inset-0 rounded-full ring-4 ring-amber-300/50 transition-opacity duration-300',
-            props.spinning
-              ? 'opacity-100 motion-safe:animate-pulse'
-              : 'opacity-0'
-          )}
-        />
-
-        <div className='pointer-events-none absolute inset-0 flex items-center justify-center'>
-          <div className='relative flex size-[27%] flex-col items-center justify-center rounded-full shadow-[0_6px_18px_rgba(120,53,15,0.45),inset_0_-3px_10px_rgba(120,53,15,0.35)]'>
-            <div className='absolute inset-0 rounded-full bg-gradient-to-br from-amber-200 via-amber-500 to-amber-800' />
-            <div className='absolute inset-[7%] rounded-full border border-amber-100/70' />
-            <Gift
-              className={cn(
-                'relative size-7 text-amber-50 drop-shadow',
-                props.spinning && 'motion-safe:animate-bounce'
-              )}
-              aria-hidden
-            />
-            <span className='relative text-[10px] font-semibold text-amber-50/90 tabular-nums'>
-              {t('{{count}} left', { count: props.remaining })}
-            </span>
-          </div>
-        </div>
-
-        <svg
-          className='pointer-events-none absolute -top-3 left-1/2 w-10 -translate-x-1/2 drop-shadow-lg'
-          viewBox='0 0 40 52'
-          aria-hidden
-        >
-          <path
-            d='M4 3H36L20 48Z'
-            fill='#7f1d1d'
-            stroke='#fef3c7'
-            strokeWidth='3'
-            strokeLinejoin='round'
+              </g>
+            )
+          })}
+          <circle
+            cx={CENTER}
+            cy={CENTER}
+            r={RADIUS}
+            fill='url(#wheel-inner)'
+            pointerEvents='none'
           />
-          <circle cx='20' cy='14' r='4' fill='#fef3c7' />
+          <circle
+            cx={CENTER}
+            cy={CENTER}
+            r={RADIUS - 0.5}
+            fill='none'
+            stroke='#fbbf24'
+            strokeOpacity='0.35'
+            strokeWidth='1'
+          />
         </svg>
+      </div>
+
+      {/* Pointer. */}
+      <svg
+        aria-hidden
+        viewBox='0 0 32 40'
+        className='absolute top-[1%] left-1/2 z-10 w-[9%] -translate-x-1/2 drop-shadow-md'
+      >
+        <path
+          d='M16 38L3 8a13 13 0 1 1 26 0Z'
+          fill='#f59e0b'
+          stroke='#ffffff'
+          strokeWidth='2.5'
+          strokeLinejoin='round'
+        />
+        <circle cx='16' cy='11' r='4' fill='#ffffff' />
+      </svg>
+
+      {/* Hub button. */}
+      <div className='absolute inset-0 flex items-center justify-center'>
+        <button
+          type='button'
+          disabled={props.hubDisabled}
+          onClick={props.onHubClick}
+          className={cn(
+            'relative flex size-[29%] flex-col items-center justify-center rounded-full border-2 border-white bg-gradient-to-b from-amber-400 to-amber-500 text-amber-950 shadow-[0_6px_18px_rgba(120,53,15,0.25),inset_0_1px_0_rgba(255,255,255,0.7)] outline-none transition-transform focus-visible:ring-4 focus-visible:ring-amber-300 dark:text-amber-50',
+            !props.hubDisabled &&
+              'cursor-pointer hover:scale-105 active:scale-95',
+            props.hubDisabled && !props.spinning && 'opacity-60 grayscale-[0.4]'
+          )}
+        >
+          <span className='text-base leading-tight font-bold sm:text-lg'>
+            {props.hubLabel}
+          </span>
+          <span className='text-[10px] font-medium tabular-nums opacity-75'>
+            {props.hubDetail}
+          </span>
+        </button>
       </div>
     </div>
   )
