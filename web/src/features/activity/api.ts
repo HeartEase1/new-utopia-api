@@ -38,6 +38,7 @@ export type ActivityRules = {
   checkin_bonus_max: number
   draw_cost: number
   draw_limit: number
+  batch_size: number
   pity_after: number
   points_per_cny: number
   eligibility_cents: number
@@ -116,6 +117,18 @@ export type Draw = {
   guaranteed: boolean
   pool_version: number
   created_at: number
+}
+// Public feed rows are already masked on the server and carry no user ID.
+export type Winner = {
+  id: number
+  name: string
+  prize: string
+  amount: number
+  quota: number
+}
+export type Winners = {
+  winners: Winner[]
+  balance_count: number
 }
 export type Usage = {
   id: number

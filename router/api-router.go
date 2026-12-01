@@ -39,6 +39,7 @@ func SetApiRouter(router *gin.Engine) {
 		activity := apiRouter.Group("/activity", middleware.UserAuth(), middleware.DisableCache(), middleware.ActivityReadRateLimit())
 		activity.GET("", controller.GetActivity)
 		activity.GET("/products", controller.GetActivityProducts)
+		activity.GET("/winners", controller.GetActivityWinners)
 		activity.GET("/records/:kind", controller.GetActivityRecords)
 		activity.POST("/checkin", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimit(), middleware.ActivityWriteRateLimit(), middleware.TurnstileCheck(), controller.ActivityCheckin)
 		activity.POST("/draw", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimit(), middleware.ActivityWriteRateLimit(), controller.ActivityDraw)

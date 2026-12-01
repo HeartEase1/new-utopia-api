@@ -141,36 +141,110 @@ func TestActivityDrawIdempotencyGuaranteeAndCacheReservation(t *testing.T) {
 	config.Weights = `[10000,0,0,0,0,0,0,0,0,0]`
 	require.NoError(t, DB.Save(&config).Error)
 	require.NoError(t, DB.Model(&ActivityAccount{}).Where("user_id = ?", user.Id).Update("pity", 49).Error)
-	draw, err := ActivityDrawOnce(user.Id, "guaranteed-request-1")
+	draws, err := ActivityDraws(user.Id, "guaranteed-request-1", 1)
 	require.NoError(t, err)
-	assert.Equal(t, "balance1", draw.Prize)
-	assert.True(t, draw.Guaranteed)
-	assert.Equal(t, 1000, draw.Quota)
-	replay, err := ActivityDrawOnce(user.Id, "guaranteed-request-1")
+	require.Len(t, draws, 1)
+	assert.Equal(t, "balance1", draws[0].Prize)
+	assert.True(t, draws[0].Guaranteed)
+	assert.Equal(t, 1000, draws[0].Quota)
+	replay, err := ActivityDraws(user.Id, "guaranteed-request-1", 1)
 	require.NoError(t, err)
-	assert.Equal(t, draw.ID, replay.ID)
+	assert.Equal(t, draws[0].ID, replay[0].ID)
 	cached, err := common.RDB.HGet(t.Context(), getUserCacheKey(user.Id), "Quota").Int64()
 	require.NoError(t, err)
 	assert.EqualValues(t, 21000, cached, "retain the 80000 reserved by running requests")
 	var current User
 	require.NoError(t, DB.First(&current, user.Id).Error)
 	assert.Equal(t, 101000, current.Quota)
-	for i := range 4 {
-		_, err = ActivityDrawOnce(user.Id, fmt.Sprintf("normal-request-%04d", i))
-		require.NoError(t, err)
-	}
-	_, err = ActivityDrawOnce(user.Id, "sixth-request-fails")
+	config.DrawEnabled = false
+	require.NoError(t, DB.Save(&config).Error)
+	replay, err = ActivityDraws(user.Id, "guaranteed-request-1", 1)
+	require.NoError(t, err)
+	assert.Equal(t, draws[0].ID, replay[0].ID)
+}
+
+func TestActivityTenDrawIsAtomicAndAdvancesPityPerDraw(t *testing.T) {
+	user, config := activityFixture(t)
+	useUserCacheMiniRedis(t)
+	require.NoError(t, populateUserCache(user))
+	require.NoError(t, common.RDB.HSet(t.Context(), getUserCacheKey(user.Id), "Quota", 20000).Err())
+	config.Weights = `[10000,0,0,0,0,0,0,0,0,0]`
+	require.NoError(t, DB.Save(&config).Error)
+	today := time.Now().In(activityZone).Format("2006-01-02")
+
+	// One draw already used today leaves nine: the whole ten-draw is refused.
+	require.NoError(t, DB.Model(&ActivityAccount{}).Where("user_id = ?", user.Id).Updates(map[string]any{"draw_count": 1, "draw_date": today, "pity": 45}).Error)
+	_, err := ActivityDraws(user.Id, "ten-draw-request-1", 10)
 	require.Error(t, err)
 	var account ActivityAccount
 	require.NoError(t, DB.First(&account, user.Id).Error)
-	assert.Equal(t, 5, account.DrawCount)
-	assert.EqualValues(t, 1500, account.Points)
-	assert.Equal(t, 4, account.Pity)
-	config.DrawEnabled = false
-	require.NoError(t, DB.Save(&config).Error)
-	replay, err = ActivityDrawOnce(user.Id, "guaranteed-request-1")
+	assert.EqualValues(t, 2000, account.Points)
+	assert.Equal(t, 1, account.DrawCount)
+	var draws int64
+	require.NoError(t, DB.Model(&ActivityDraw{}).Count(&draws).Error)
+	assert.Zero(t, draws)
+
+	require.NoError(t, DB.Model(&ActivityAccount{}).Where("user_id = ?", user.Id).Update("draw_count", 0).Error)
+	results, err := ActivityDraws(user.Id, "ten-draw-request-1", 10)
 	require.NoError(t, err)
-	assert.Equal(t, draw.ID, replay.ID)
+	require.Len(t, results, 10)
+	// Pity 45 reaches the guarantee on the fifth draw, then counts again.
+	for i, draw := range results {
+		if i == 4 {
+			assert.Equal(t, "balance1", draw.Prize)
+			assert.True(t, draw.Guaranteed)
+			continue
+		}
+		assert.Equal(t, "none", draw.Prize)
+	}
+	require.NoError(t, DB.First(&account, user.Id).Error)
+	assert.EqualValues(t, 1000, account.Points)
+	assert.Equal(t, 10, account.DrawCount)
+	assert.Equal(t, 5, account.Pity)
+	require.NoError(t, DB.First(&user, user.Id).Error)
+	assert.Equal(t, 101000, user.Quota)
+	cached, err := common.RDB.HGet(t.Context(), getUserCacheKey(user.Id), "Quota").Int64()
+	require.NoError(t, err)
+	assert.EqualValues(t, 21000, cached)
+	var cost []ActivityEntry
+	require.NoError(t, DB.Where("source = ?", "draw_cost").Find(&cost).Error)
+	require.Len(t, cost, 1)
+	assert.EqualValues(t, -1000, cost[0].Delta)
+
+	replay, err := ActivityDraws(user.Id, "ten-draw-request-1", 10)
+	require.NoError(t, err)
+	require.Len(t, replay, 10)
+	assert.Equal(t, results[0].ID, replay[0].ID)
+	assert.Equal(t, results[9].ID, replay[9].ID)
+	_, err = ActivityDraws(user.Id, "eleventh-draw-fails", 1)
+	require.Error(t, err)
+	_, err = ActivityDraws(user.Id, "ten-draw-request-1#0", 1)
+	require.Error(t, err, "client keys cannot address one draw of a ten-draw")
+}
+
+func TestActivityWinnersShowOnlyRarePrizesWithMaskedNames(t *testing.T) {
+	user, _ := activityFixture(t)
+	activityWinnersCache.Store(nil)
+	t.Cleanup(func() { activityWinnersCache.Store(nil) })
+	now := time.Now().Unix()
+	old := time.Now().Add(-31 * 24 * time.Hour).Unix()
+	require.NoError(t, DB.Create(&[]ActivityDraw{
+		{UserID: user.Id, RequestKey: "winner-feed-0001", Prize: "points50", Amount: 50, CreatedAt: now},
+		{UserID: user.Id, RequestKey: "winner-feed-0002", Prize: "balance1", Amount: 10, Quota: 1000, CreatedAt: now},
+		{UserID: user.Id, RequestKey: "winner-feed-0003", Prize: "coins_large", Amount: 15, CreatedAt: now},
+		{UserID: user.Id, RequestKey: "winner-feed-0004", Prize: "balance10", Amount: 100, CreatedAt: old},
+	}).Error)
+	feed, err := GetActivityWinners()
+	require.NoError(t, err)
+	require.Len(t, feed.Winners, 2)
+	assert.Equal(t, "coins_large", feed.Winners[0].Prize)
+	assert.Equal(t, "balance1", feed.Winners[1].Prize)
+	assert.Equal(t, "a***t", feed.Winners[0].Name)
+	assert.EqualValues(t, 1, feed.BalanceCount)
+
+	for name, want := range map[string]string{"": "***", "z": "z***", "张三": "张***", "王小明": "王***明"} {
+		assert.Equal(t, want, MaskActivityName(name))
+	}
 }
 
 func TestActivityConcurrentFinalDrawAndLastStock(t *testing.T) {
@@ -183,11 +257,11 @@ func TestActivityConcurrentFinalDrawAndLastStock(t *testing.T) {
 	}
 	config.Weights = `[10000,0,0,0,0,0,0,0,0,0]`
 	require.NoError(t, DB.Save(&config).Error)
-	require.NoError(t, DB.Model(&ActivityAccount{}).Where("user_id = ?", user.Id).Updates(map[string]any{"draw_count": 4, "draw_date": time.Now().In(activityZone).Format("2006-01-02")}).Error)
+	require.NoError(t, DB.Model(&ActivityAccount{}).Where("user_id = ?", user.Id).Updates(map[string]any{"draw_count": 9, "draw_date": time.Now().In(activityZone).Format("2006-01-02")}).Error)
 	var wg sync.WaitGroup
 	results := make(chan error, 2)
 	for i := range 2 {
-		wg.Go(func() { _, err := ActivityDrawOnce(user.Id, fmt.Sprintf("concurrent-draw-%d", i)); results <- err })
+		wg.Go(func() { _, err := ActivityDraws(user.Id, fmt.Sprintf("concurrent-draw-%d", i), 1); results <- err })
 	}
 	wg.Wait()
 	close(results)
@@ -367,7 +441,7 @@ func TestActivityJackpotAndWalletFailureRollBackWholeDraw(t *testing.T) {
 	config.Weights = `[0,0,0,0,0,0,0,0,0,10000]`
 	require.NoError(t, DB.Save(&config).Error)
 	require.NoError(t, DB.Model(&User{}).Where("id = ?", user.Id).Update("quota", common.MaxWalletQuota).Error)
-	_, err := ActivityDrawOnce(user.Id, "jackpot-request-key")
+	_, err := ActivityDraws(user.Id, "jackpot-request-key", 1)
 	require.Error(t, err)
 	var account ActivityAccount
 	require.NoError(t, DB.First(&account, user.Id).Error)
@@ -378,8 +452,9 @@ func TestActivityJackpotAndWalletFailureRollBackWholeDraw(t *testing.T) {
 	require.NoError(t, DB.Model(&ActivityEntry{}).Count(&count).Error)
 	assert.Zero(t, count)
 	require.NoError(t, DB.Model(&User{}).Where("id = ?", user.Id).Update("quota", 0).Error)
-	draw, err := ActivityDrawOnce(user.Id, "jackpot-request-key")
+	draws, err := ActivityDraws(user.Id, "jackpot-request-key", 1)
 	require.NoError(t, err)
+	draw := draws[0]
 	assert.Equal(t, "balance10", draw.Prize)
 	assert.Equal(t, 10000, draw.Quota)
 }

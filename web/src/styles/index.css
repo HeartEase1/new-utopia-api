@@ -753,3 +753,35 @@ For commercial licensing, please contact support@quantumnous.com
     display: none;
   }
 }
+
+/* Activity winners strip. Two identical tracks scroll by half the total
+   width, so the loop is seamless; hovering holds it so a name can be read. */
+@keyframes activity-marquee {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+.activity-marquee {
+  animation: activity-marquee 32s linear infinite;
+  will-change: transform;
+}
+
+.activity-marquee:hover,
+.activity-marquee:focus-within {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .activity-marquee {
+    animation: none;
+    flex-wrap: wrap;
+  }
+
+  .activity-marquee > [aria-hidden] {
+    display: none;
+  }
+}

@@ -16,28 +16,69 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation } from '@tanstack/react-query'
-import { Coins, Gift, Sparkles, Ticket, Wallet, X } from 'lucide-react'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import {
+  Coins,
+  Gift,
+  Sparkles,
+  Ticket,
+  Trophy,
+  Volume2,
+  VolumeX,
+  Wallet,
+} from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
+import { handleServerError } from '@/lib/handle-server-error'
 import { cn } from '@/lib/utils'
 
 import {
+  activityGet,
   activityPost,
   activityRequestKey,
   type ActivityStatus,
   type Draw,
-  type Prize,
+  type Winners,
 } from './api'
+import { Celebration } from './celebration'
 import { prizeLabels } from './labels'
+import { PrizeWheel } from './prize-wheel'
 import { ActivityRecords } from './records'
+import { useDrawSound } from './use-draw-sound'
+import { WinnerTicker } from './winner-ticker'
+
+const SPIN_EASING = 'cubic-bezier(0.15, 0.85, 0.12, 1)'
+const LAND_EASING = 'cubic-bezier(0.22, 1.35, 0.36, 1)'
+
+// Reveal order runs from the most common prize to the rarest, so the best
+// result of a ten-draw comes last. The server has already decided every prize.
+const RARITY: Record<string, number> = {
+  none: 0,
+  points50: 1,
+  points100: 2,
+  coins_small: 3,
+  balance01: 4,
+  coins_medium: 5,
+  points200: 6,
+  coins_large: 7,
+  balance1: 8,
+  balance10: 9,
+}
+
+function celebrationTier(prize: string) {
+  if (prize === 'balance10') return 3
+  if (prize === 'balance1' || prize === 'coins_large') return 2
+  if (prize === 'none') return 0
+  return 1
+}
 
 function prefersReducedMotion() {
   return (
@@ -46,18 +87,51 @@ function prefersReducedMotion() {
   )
 }
 
-function PrizeIcon(props: { prize: Prize }) {
-  const className = 'mb-2 size-5'
-  if (props.prize.key === 'none') {
-    return <X className={cn(className, 'text-muted-foreground')} aria-hidden />
+function PrizeMark(props: { draw: Draw; locale?: string }) {
+  const { t } = useTranslation()
+  const draw = props.draw
+  const tier = celebrationTier(draw.prize)
+  if (draw.prize === 'none') {
+    return (
+      <div className='bg-muted/40 flex min-h-20 flex-col items-center justify-center rounded-lg border border-dashed p-2 text-center'>
+        <span className='text-muted-foreground text-lg'>✦</span>
+        <span className='text-muted-foreground text-xs'>
+          {t('Better luck next time')}
+        </span>
+      </div>
+    )
   }
-  if (props.prize.asset === 'coins') {
-    return <Coins className={cn(className, 'text-amber-500')} aria-hidden />
+  let value = `+${formatNumber(draw.amount, props.locale)}`
+  let unit = t('Points')
+  let Icon = Sparkles
+  if (draw.prize.startsWith('coins_')) {
+    unit = t('Shop coins')
+    Icon = Coins
+  } else if (draw.quota > 0) {
+    value = formatQuotaWithCurrency(draw.quota)
+    unit = t('Balance')
+    Icon = Wallet
   }
-  if (props.prize.asset === 'balance') {
-    return <Wallet className={cn(className, 'text-emerald-500')} aria-hidden />
-  }
-  return <Sparkles className={cn(className, 'text-amber-500')} aria-hidden />
+  return (
+    <div
+      className={cn(
+        'flex min-h-20 flex-col items-center justify-center rounded-lg border p-2 text-center',
+        tier >= 2
+          ? 'border-amber-400 bg-amber-500/15 shadow-[0_0_18px_rgba(245,158,11,0.35)]'
+          : 'bg-muted/30'
+      )}
+    >
+      <Icon
+        className={cn(
+          'mb-1 size-4',
+          tier >= 2 ? 'text-amber-500' : 'text-muted-foreground'
+        )}
+        aria-hidden
+      />
+      <span className='text-sm font-semibold tabular-nums'>{value}</span>
+      <span className='text-muted-foreground text-[10px]'>{unit}</span>
+    </div>
+  )
 }
 
 export function DrawPanel(props: {
@@ -69,88 +143,152 @@ export function DrawPanel(props: {
   const prizes = props.data.prizes
   const rules = props.data.rules
   const account = props.data.account
-  const [index, setIndex] = useState(0)
-  const [landed, setLanded] = useState<string | null>(null)
-  const [spinning, setSpinning] = useState(false)
-  const [result, setResult] = useState<Draw | null>(null)
-  const indexRef = useRef(0)
-  const idleTimer = useRef<number | null>(null)
-  const stepTimers = useRef<number[]>([])
+  const sound = useDrawSound()
+  const winners = useQuery({
+    queryKey: ['activity', 'winners'],
+    queryFn: () => activityGet<Winners>('/winners'),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+  })
 
-  const stopAnimation = () => {
-    if (idleTimer.current !== null) {
-      window.clearInterval(idleTimer.current)
-      idleTimer.current = null
+  const [rotation, setRotation] = useState(0)
+  const [duration, setDuration] = useState(3200)
+  const [easing, setEasing] = useState(SPIN_EASING)
+  const [phase, setPhase] = useState<'idle' | 'spinning' | 'done'>('idle')
+  const [revealed, setRevealed] = useState<Draw[]>([])
+  const [rulesOpen, setRulesOpen] = useState(false)
+  const [celebration, setCelebration] = useState({ tier: 0, nonce: 0 })
+  const rotationRef = useRef(0)
+  const timers = useRef<number[]>([])
+  const planned = useRef<Draw[]>([])
+  const mounted = useRef(true)
+
+  const clearTimers = () => {
+    timers.current.forEach((timer) => window.clearTimeout(timer))
+    timers.current = []
+  }
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      clearTimers()
     }
-    stepTimers.current.forEach((timer) => window.clearTimeout(timer))
-    stepTimers.current = []
-  }
-  useEffect(() => stopAnimation, [])
+  }, [])
 
-  const moveTo = (next: number) => {
-    indexRef.current = next
-    setIndex(next)
-  }
-
-  // The highlight starts cycling the moment the button is pressed, so the
-  // result is decided by the server while the interface is already in motion.
-  const startSpin = () => {
-    stopAnimation()
-    setResult(null)
-    setLanded(null)
-    setSpinning(true)
-    if (prefersReducedMotion() || prizes.length === 0) return
-    idleTimer.current = window.setInterval(() => {
-      moveTo((indexRef.current + 1) % prizes.length)
-    }, 70)
+  // Always spin forward, and stop with the chosen sector under the pointer.
+  const spinTo = (index: number, milliseconds: number, finalEasing: string) => {
+    const step = 360 / Math.max(1, prizes.length)
+    const target = (360 - index * step) % 360
+    const current = rotationRef.current
+    const delta = (((target - current) % 360) + 360) % 360
+    const turns = milliseconds > 2000 ? 5 * 360 : 360
+    rotationRef.current = current + turns + delta
+    setDuration(milliseconds)
+    setEasing(finalEasing)
+    setRotation(rotationRef.current)
   }
 
-  const finishSpin = (draw: Draw) => {
-    stopAnimation()
-    const target = prizes.findIndex((prize) => prize.key === draw.prize)
-    const reveal = () => {
-      setLanded(draw.prize)
-      setResult(draw)
-      setSpinning(false)
+  const finish = (draws: Draw[]) => {
+    if (!mounted.current) return
+    setPhase('done')
+    const best = draws.reduce(
+      (top, draw) =>
+        (RARITY[draw.prize] ?? 0) > (RARITY[top.prize] ?? 0) ? draw : top,
+      draws[0]
+    )
+    const tier = best ? celebrationTier(best.prize) : 0
+    if (tier > 0) {
+      setCelebration((previous) => ({
+        tier,
+        nonce: previous.nonce + 1,
+      }))
+      sound.win(tier)
     }
-    if (target < 0 || prefersReducedMotion()) {
-      if (target >= 0) moveTo(target)
-      reveal()
+  }
+
+  const revealAll = (draws: Draw[]) => {
+    clearTimers()
+    setRevealed(draws)
+    const last = draws.reduce(
+      (top, draw) =>
+        (RARITY[draw.prize] ?? 0) > (RARITY[top.prize] ?? 0) ? draw : top,
+      draws[0]
+    )
+    const target = prizes.findIndex((prize) => prize.key === last?.prize)
+    if (target >= 0) {
+      const step = 360 / Math.max(1, prizes.length)
+      rotationRef.current = (360 - target * step) % 360
+      setDuration(0)
+      setRotation(rotationRef.current)
+    }
+    finish(draws)
+  }
+
+  const runSequence = (draws: Draw[]) => {
+    clearTimers()
+    const ordered = [...draws].sort(
+      (a, b) => (RARITY[a.prize] ?? 0) - (RARITY[b.prize] ?? 0)
+    )
+    planned.current = ordered
+    setPhase('spinning')
+    setRevealed([])
+    if (prefersReducedMotion() || prizes.length === 0) {
+      revealAll(ordered)
       return
     }
-    const delta = (target - indexRef.current + prizes.length) % prizes.length
-    const steps = prizes.length + delta
-    let step = 0
-    let delay = 55
-    const advance = () => {
-      moveTo((indexRef.current + 1) % prizes.length)
-      step++
-      if (step >= steps) {
-        reveal()
-        return
+    let index = 0
+    const stepOnce = () => {
+      if (!mounted.current) return
+      const draw = ordered[index]
+      const target = prizes.findIndex((prize) => prize.key === draw.prize)
+      const last = index === ordered.length - 1
+      let milliseconds = 3200
+      if (ordered.length > 1) {
+        milliseconds = last ? 1500 : 360
       }
-      if (steps - step <= 6) delay = Math.min(260, delay + 35)
-      stepTimers.current.push(window.setTimeout(advance, delay))
+      spinTo(
+        target < 0 ? 0 : target,
+        milliseconds,
+        last ? LAND_EASING : SPIN_EASING
+      )
+      timers.current.push(
+        window.setTimeout(() => {
+          if (!mounted.current) return
+          setRevealed((previous) => [...previous, draw])
+          sound.tick(last)
+        }, milliseconds)
+      )
+      index++
+      if (index < ordered.length) {
+        timers.current.push(window.setTimeout(stepOnce, milliseconds + 90))
+      } else {
+        timers.current.push(
+          window.setTimeout(() => finish(ordered), milliseconds + 220)
+        )
+      }
     }
-    stepTimers.current.push(window.setTimeout(advance, delay))
+    stepOnce()
   }
 
   const mutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (count: number) => {
       const request = activityRequestKey(account.user_id, 'draw')
-      const draw = await activityPost<Draw>('/draw', {
+      const draws = await activityPost<Draw[]>('/draw', {
         request_key: request.key,
+        count,
       })
       request.complete()
-      return draw
+      return draws
     },
-    onSuccess: async (draw) => {
-      finishSpin(draw)
+    onSuccess: async (draws) => {
+      runSequence(draws)
+      void winners.refetch()
       await props.onSuccess()
     },
-    onError: () => {
-      stopAnimation()
-      setSpinning(false)
+    onError: (error) => {
+      clearTimers()
+      if (mounted.current) setPhase('idle')
+      handleServerError(error)
     },
   })
 
@@ -174,80 +312,127 @@ export function DrawPanel(props: {
   } else if (drawsLeft === 0) {
     blocked = t('Daily draw limit reached')
   }
+  let tenBlocked = blocked
+  if (!tenBlocked && drawsLeft < rules.batch_size) {
+    tenBlocked = t('A ten-draw needs {{count}} draws left today', {
+      count: rules.batch_size,
+    })
+  }
+  if (!tenBlocked && account.points < rules.draw_cost * rules.batch_size) {
+    tenBlocked = t('A ten-draw needs {{count}} points', {
+      count: formatNumber(rules.draw_cost * rules.batch_size, locale),
+    })
+  }
   const pityLeft = Math.max(0, rules.pity_after - account.pity)
+  const spinning = phase === 'spinning'
+
+  const wonPoints = revealed
+    .filter((draw) => draw.prize.startsWith('points'))
+    .reduce((sum, draw) => sum + draw.amount, 0)
+  const wonCoins = revealed
+    .filter((draw) => draw.prize.startsWith('coins_'))
+    .reduce((sum, draw) => sum + draw.amount, 0)
+  const wonQuota = revealed.reduce((sum, draw) => sum + draw.quota, 0)
+  const slots = Math.max(revealed.length, planned.current.length)
+  const showStrip = revealed.length > 0
+  const isBatch = planned.current.length > 1
 
   return (
     <div className='space-y-5'>
+      <Celebration tier={celebration.tier} nonce={celebration.nonce} />
       <Card className='overflow-hidden'>
         <CardHeader>
-          <CardTitle className='flex items-center gap-2'>
-            <Ticket className='size-5' aria-hidden />
-            {t('Lucky draw')}
-          </CardTitle>
-          <p className='text-muted-foreground text-sm'>
-            {t(
-              'Recharge CNY {{amount}} in the last 7 days to unlock draws and redemptions for today.',
-              { amount: eligibilityCNY }
-            )}
-          </p>
-        </CardHeader>
-        <CardContent className='space-y-5'>
-          <div
-            role='list'
-            aria-label={t('Prize pool')}
-            className='grid grid-cols-2 gap-2 sm:grid-cols-5'
-          >
-            {prizes.map((prize, prizeIndex) => {
-              const active = spinning && index === prizeIndex
-              const isLanded = !spinning && landed === prize.key
-              return (
-                <div
-                  key={prize.key}
-                  role='listitem'
-                  data-active={active || undefined}
-                  className={cn(
-                    'bg-muted/30 rounded-xl border p-3 transition-all duration-150',
-                    active &&
-                      'border-amber-500 bg-amber-500/10 scale-[1.04] shadow-md',
-                    isLanded &&
-                      'border-amber-500 bg-amber-500/15 ring-2 ring-amber-400'
-                  )}
-                >
-                  <PrizeIcon prize={prize} />
-                  <p className='text-sm font-medium'>
-                    {t(prizeLabels[prize.key] ?? prize.key)}
-                  </p>
-                  <p className='text-muted-foreground mt-1 text-xs'>
-                    {formatNumber(prize.weight / 100, locale)}%
-                    {prize.asset === 'coins' && ` · ${prize.min}–${prize.max}`}
-                  </p>
-                </div>
-              )
-            })}
-          </div>
-
-          <div className='flex flex-wrap items-center gap-3'>
+          <div className='flex flex-wrap items-start justify-between gap-3'>
+            <div>
+              <CardTitle className='flex items-center gap-2'>
+                <Ticket className='size-5' aria-hidden />
+                {t('Lucky draw')}
+              </CardTitle>
+              <p className='text-muted-foreground mt-1 text-sm'>
+                {t(
+                  'Recharge CNY {{amount}} in the last 7 days to unlock draws and redemptions for today.',
+                  { amount: eligibilityCNY }
+                )}
+              </p>
+            </div>
             <Button
-              size='lg'
-              disabled={mutation.isPending || spinning || !!blocked}
-              onClick={() => {
-                startSpin()
-                mutation.mutate()
-              }}
+              size='sm'
+              variant='ghost'
+              aria-label={sound.muted ? t('Unmute sound') : t('Mute sound')}
+              aria-pressed={!sound.muted}
+              onClick={sound.toggle}
             >
-              {spinning ? (
-                t('Drawing…')
+              {sound.muted ? (
+                <VolumeX className='size-4' aria-hidden />
               ) : (
-                <>
-                  <Gift className='size-4' aria-hidden />
-                  {t('Draw · {{count}} points', { count: rules.draw_cost })}
-                </>
+                <Volume2 className='size-4' aria-hidden />
               )}
             </Button>
-            <p className='text-sm'>
-              {t('{{count}} draws remaining today', { count: drawsLeft })}
+          </div>
+        </CardHeader>
+        <CardContent className='space-y-5'>
+          <WinnerTicker data={winners.data} />
+
+          <PrizeWheel
+            prizes={prizes}
+            rotation={rotation}
+            duration={duration}
+            easing={easing}
+            spinning={spinning}
+            remaining={drawsLeft}
+          />
+
+          <div className='flex flex-wrap items-center justify-center gap-3'>
+            <Button
+              size='lg'
+              className='min-w-40'
+              disabled={mutation.isPending || spinning || !!blocked}
+              onClick={() => mutation.mutate(1)}
+            >
+              <Gift className='size-4' aria-hidden />
+              {t('Draw · {{count}} points', { count: rules.draw_cost })}
+            </Button>
+            <Button
+              size='lg'
+              className='disabled:from-muted disabled:to-muted min-w-40 bg-gradient-to-br from-amber-500 to-orange-600 text-white shadow-lg shadow-amber-500/30 hover:from-amber-500 hover:to-orange-500'
+              disabled={mutation.isPending || spinning || !!tenBlocked}
+              onClick={() => mutation.mutate(rules.batch_size)}
+            >
+              <Sparkles className='size-4' aria-hidden />
+              {t('Draw ten times · {{count}} points', {
+                count: formatNumber(rules.draw_cost * rules.batch_size, locale),
+              })}
+            </Button>
+            {spinning && (
+              <Button
+                variant='outline'
+                onClick={() => revealAll(planned.current)}
+              >
+                {t('Skip animation')}
+              </Button>
+            )}
+          </div>
+
+          {spinning && (
+            <p className='text-center text-sm' aria-live='polite'>
+              {t('Revealing {{current}} / {{total}}', {
+                current: revealed.length,
+                total: planned.current.length,
+              })}
             </p>
-            <p className='text-muted-foreground text-sm'>
+          )}
+          {!spinning && blocked && (
+            <p className='text-muted-foreground text-sm' role='note'>
+              {blocked}
+            </p>
+          )}
+          {!spinning && !blocked && tenBlocked && (
+            <p className='text-muted-foreground text-sm'>{tenBlocked}</p>
+          )}
+
+          <div className='flex flex-wrap items-center justify-between gap-2 text-sm'>
+            <p>{t('{{count}} draws remaining today', { count: drawsLeft })}</p>
+            <p className='text-muted-foreground'>
               {pityLeft <= 1
                 ? t('Your next balance reward is guaranteed')
                 : t('Guaranteed balance reward within {{count}} draws', {
@@ -259,48 +444,109 @@ export function DrawPanel(props: {
             value={Math.min(100, (account.pity / rules.pity_after) * 100)}
             aria-label={t('Guarantee progress')}
           />
-          {blocked && (
-            <p className='text-muted-foreground text-sm' role='note'>
-              {blocked}
-            </p>
-          )}
-          <p className='text-muted-foreground text-xs'>
-            {t(
-              'A 1 or 10 balance prize resets the guarantee. On the guaranteed draw, 10 balance has a {{chance}}% chance and all other results award 1 balance. Coin bags open automatically with equal chances for each amount.',
-              {
-                chance: formatNumber(
-                  (prizes.find((prize) => prize.key === 'balance10')?.weight ??
-                    0) / 100,
-                  locale
-                ),
-              }
-            )}
-          </p>
-          <div aria-live='polite'>
-            {result && (
+
+          {showStrip && (
+            <div className='space-y-3' aria-live='polite'>
               <div
-                role='status'
-                className='rounded-xl border border-amber-500/40 bg-amber-500/10 p-4'
+                className={cn(
+                  'grid gap-2',
+                  isBatch ? 'grid-cols-2 sm:grid-cols-5' : 'grid-cols-1'
+                )}
               >
-                <p className='text-muted-foreground text-xs'>
-                  {result.guaranteed ? t('Guaranteed prize') : t('You drew')}
-                </p>
-                <p className='text-lg font-semibold'>
-                  {t(prizeLabels[result.prize] ?? result.prize)}
-                </p>
-                {result.prize.startsWith('coins_') && (
-                  <p className='text-sm'>
-                    {t('{{count}} shop coins', { count: result.amount })}
-                  </p>
-                )}
-                {result.prize.startsWith('balance') && result.quota > 0 && (
-                  <p className='text-sm'>
-                    {formatQuotaWithCurrency(result.quota)}
-                  </p>
-                )}
+                {Array.from({ length: slots }, (_, index) => {
+                  const draw = revealed[index]
+                  if (!draw) {
+                    return (
+                      <div
+                        key={`slot-${index}`}
+                        aria-hidden
+                        className='bg-muted/20 flex min-h-20 items-center justify-center rounded-lg border border-dashed'
+                      >
+                        <Ticket className='text-muted-foreground/40 size-5' />
+                      </div>
+                    )
+                  }
+                  return <PrizeMark key={draw.id} draw={draw} locale={locale} />
+                })}
               </div>
+              {phase === 'done' && (
+                <div
+                  role='status'
+                  className='bg-muted/40 flex flex-wrap items-center justify-center gap-4 rounded-lg border px-3 py-2 text-sm'
+                >
+                  <span className='text-muted-foreground'>
+                    {t('This round')}
+                  </span>
+                  {wonPoints > 0 && (
+                    <span className='font-medium tabular-nums'>
+                      +{formatNumber(wonPoints, locale)} {t('Points')}
+                    </span>
+                  )}
+                  {wonCoins > 0 && (
+                    <span className='font-medium tabular-nums'>
+                      +{formatNumber(wonCoins, locale)} {t('Shop coins')}
+                    </span>
+                  )}
+                  {wonQuota > 0 && (
+                    <span className='font-medium tabular-nums'>
+                      +{formatQuotaWithCurrency(wonQuota)}
+                    </span>
+                  )}
+                  {wonPoints === 0 && wonCoins === 0 && wonQuota === 0 && (
+                    <span className='text-muted-foreground'>
+                      {t('Better luck next time')}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          <Dialog
+            open={rulesOpen}
+            onOpenChange={setRulesOpen}
+            title={t('Draw rules and probabilities')}
+            trigger={
+              <Button variant='outline'>
+                <Trophy className='size-4' aria-hidden />
+                {t('Draw rules and probabilities')}
+              </Button>
+            }
+            description={t(
+              'Wheel segments represent prizes, not their probabilities.'
             )}
-          </div>
+          >
+            <ul className='mb-4 divide-y'>
+              {prizes.map((prize) => (
+                <li
+                  key={prize.key}
+                  className='flex justify-between gap-4 py-2 text-sm'
+                >
+                  <span>{t(prizeLabels[prize.key] ?? prize.key)}</span>
+                  <span className='tabular-nums'>
+                    {formatNumber(prize.weight / 100, locale)}%
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'A 1 or 10 balance prize resets the guarantee. On the guaranteed draw, 10 balance has a {{chance}}% chance and all other results award 1 balance. Coin bags open automatically with equal chances for each amount.',
+                {
+                  chance: formatNumber(
+                    (prizes.find((prize) => prize.key === 'balance10')
+                      ?.weight ?? 0) / 100,
+                    locale
+                  ),
+                }
+              )}
+            </p>
+            <p className='text-muted-foreground mt-2 text-xs'>
+              {t(
+                'Prizes are decided before the wheel stops. A ten-draw charges all ten draws together.'
+              )}
+            </p>
+          </Dialog>
         </CardContent>
       </Card>
       <ActivityRecords kind='draws' compact />

@@ -174,7 +174,10 @@ function Checkin(props: {
   const turnstile = !!(status?.turnstile_check && status.turnstile_site_key)
   const rules = props.data.rules
   const checked = props.data.checked_in_today
-  const claimed = Math.min(props.data.checkin_claimed, rules.checkin_cycle)
+  const claimed =
+    !checked && props.data.checkin_claimed === rules.checkin_cycle
+      ? 0
+      : Math.min(props.data.checkin_claimed, rules.checkin_cycle)
   const nextDay = checked ? -1 : claimed % rules.checkin_cycle
   const [awarded, setAwarded] = useState<number | null>(null)
   const mutation = useMutation({

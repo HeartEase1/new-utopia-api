@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -31,7 +33,8 @@ const (
 	ActivityCheckinBonusMin = 160
 	ActivityCheckinBonusMax = 400
 	ActivityDrawCost        = 100
-	ActivityDrawLimit       = 5
+	ActivityDrawLimit       = 10
+	ActivityBatchSize       = 10
 	ActivityPityAfter       = 50
 	ActivityPointsPerCNY    = 10
 	// The same threshold the participation check uses, in CNY cents.
@@ -341,18 +344,40 @@ func CheckActivityEligibility(userID int) error {
 	return nil
 }
 
-func ActivityDrawOnce(userID int, key string) (*ActivityDraw, error) {
-	if len(key) < 16 || len(key) > 64 {
+// activityDrawKeys derives one stored key per draw. A single draw keeps the
+// client key; a ten-draw stores key#0..key#9 under the same unique index, so a
+// retry of the whole batch finds all ten committed rows.
+func activityDrawKeys(key string, count int) ([]string, error) {
+	if (count != 1 && count != ActivityBatchSize) || len(key) < 16 || len(key) > 60 || strings.Contains(key, "#") {
 		return nil, common.NewMessage("Invalid request key")
 	}
-	// Retries return the committed result even after pause, midnight or expiration.
-	var result ActivityDraw
-	err := DB.Where("user_id = ? AND request_key = ?", userID, key).First(&result).Error
-	if err == nil {
-		return &result, nil
+	if count == 1 {
+		return []string{key}, nil
 	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
+	keys := make([]string, count)
+	for i := range count {
+		keys[i] = fmt.Sprintf("%s#%d", key, i)
+	}
+	return keys, nil
+}
+
+// ActivityDraws performs one draw or a ten-draw in a single transaction: all
+// draws are charged and awarded together, or none are.
+func ActivityDraws(userID int, key string, count int) ([]ActivityDraw, error) {
+	keys, err := activityDrawKeys(key, count)
+	if err != nil {
 		return nil, err
+	}
+	// Retries return the committed result even after pause, midnight or expiration.
+	results := []ActivityDraw{}
+	if err = DB.Where("user_id = ? AND request_key IN ?", userID, keys).Order("id").Find(&results).Error; err != nil {
+		return nil, err
+	}
+	if len(results) == count {
+		return results, nil
+	}
+	if len(results) > 0 {
+		return nil, common.NewMessage("Invalid request key")
 	}
 	config, err := GetActivityConfig()
 	if err != nil {
@@ -370,17 +395,18 @@ func ActivityDrawOnce(userID int, key string) (*ActivityDraw, error) {
 	}
 	var cache quotaCreditCache
 	credit := 0
+	showcase := false
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		account, err := activityAccount(tx, userID)
 		if err != nil {
 			return err
 		}
-		err = tx.Where("user_id = ? AND request_key = ?", userID, key).First(&result).Error
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
+		results = results[:0]
+		if err = tx.Where("user_id = ? AND request_key IN ?", userID, keys).Order("id").Find(&results).Error; err != nil {
 			return err
+		}
+		if len(results) > 0 {
+			return nil
 		}
 		now := time.Now()
 		eligible, err := activityEligibility(tx, account, now)
@@ -394,67 +420,87 @@ func ActivityDrawOnce(userID int, key string) (*ActivityDraw, error) {
 		if account.DrawDate != date {
 			account.DrawDate, account.DrawCount = date, 0
 		}
-		if account.DrawCount >= ActivityDrawLimit {
+		if account.DrawCount+count > ActivityDrawLimit {
 			return common.NewMessage("Daily draw limit reached")
 		}
-		if account.Points < ActivityDrawCost {
+		if account.Points < int64(ActivityDrawCost*count) {
 			return common.NewMessage("Insufficient points")
 		}
-		roll, err := activityRandom(10000)
-		if err != nil {
+		if err = activityChange(tx, account, "points", -int64(ActivityDrawCost*count), "draw_cost", key); err != nil {
 			return err
 		}
-		prize := pool[len(pool)-1]
-		for _, candidate := range pool {
-			if roll < int64(candidate.Weight) {
-				prize = candidate
-				break
+		for _, drawKey := range keys {
+			roll, err := activityRandom(10000)
+			if err != nil {
+				return err
 			}
-			roll -= int64(candidate.Weight)
-		}
-		guaranteed := account.Pity >= ActivityPityAfter-1
-		if guaranteed && prize.Key != "balance10" {
+			prize := pool[len(pool)-1]
 			for _, candidate := range pool {
-				if candidate.Key == "balance1" {
+				if roll < int64(candidate.Weight) {
 					prize = candidate
 					break
 				}
+				roll -= int64(candidate.Weight)
 			}
-		}
-		bonus, err := activityRandom(prize.Max - prize.Min + 1)
-		if err != nil {
-			return err
-		}
-		amount := prize.Min + bonus
-		account.DrawCount++
-		account.Pity++
-		if prize.Key == "balance1" || prize.Key == "balance10" {
-			account.Pity = 0
-		}
-		if err = activityChange(tx, account, "points", -ActivityDrawCost, "draw_cost", key); err != nil {
-			return err
-		}
-		result = ActivityDraw{UserID: userID, RequestKey: key, Prize: prize.Key, Amount: amount, Guaranteed: guaranteed, PoolVersion: config.Version, PoolWeights: config.Weights, CreatedAt: now.Unix()}
-		if prize.Asset == "balance" {
-			credit, err = common.WalletQuotaFromDecimalStrict(decimal.NewFromInt(config.QuotaPerBalance).Mul(decimal.NewFromInt(amount)).Div(decimal.NewFromInt(10)).Floor())
-			if err != nil || credit <= 0 {
-				return common.NewMessage("Invalid activity balance conversion")
+			// Pity advances draw by draw, so it can trigger inside a ten-draw.
+			guaranteed := account.Pity >= ActivityPityAfter-1
+			if guaranteed && prize.Key != "balance10" {
+				for _, candidate := range pool {
+					if candidate.Key == "balance1" {
+						prize = candidate
+						break
+					}
+				}
 			}
-			if err = creditTopUpQuota(tx, userID, credit, nil, &cache); err != nil {
+			bonus, err := activityRandom(prize.Max - prize.Min + 1)
+			if err != nil {
 				return err
 			}
-			result.Quota = credit
-		} else if amount > 0 {
-			if err = activityChange(tx, account, prize.Asset, amount, "draw_prize", key); err != nil {
+			amount := prize.Min + bonus
+			account.DrawCount++
+			account.Pity++
+			if prize.Key == "balance1" || prize.Key == "balance10" {
+				account.Pity = 0
+			}
+			result := ActivityDraw{UserID: userID, RequestKey: drawKey, Prize: prize.Key, Amount: amount, Guaranteed: guaranteed, PoolVersion: config.Version, PoolWeights: config.Weights, CreatedAt: now.Unix()}
+			if prize.Asset == "balance" {
+				quota, err := common.WalletQuotaFromDecimalStrict(decimal.NewFromInt(config.QuotaPerBalance).Mul(decimal.NewFromInt(amount)).Div(decimal.NewFromInt(10)).Floor())
+				if err != nil || quota <= 0 || quota > common.MaxWalletQuota-credit {
+					return common.NewMessage("Invalid activity balance conversion")
+				}
+				credit += quota
+				result.Quota = quota
+			} else if amount > 0 {
+				if err = activityChange(tx, account, prize.Asset, amount, "draw_prize", drawKey); err != nil {
+					return err
+				}
+			}
+			if err = tx.Create(&result).Error; err != nil {
 				return err
 			}
+			showcase = showcase || slices.Contains(ActivityShowcasePrizes, prize.Key)
+			results = append(results, result)
 		}
-		return tx.Create(&result).Error
+		// Persist the final draw count and pity; the last prize may not have
+		// written the account through activityChange.
+		if err = tx.Save(account).Error; err != nil {
+			return err
+		}
+		if credit > 0 {
+			return creditTopUpQuota(tx, userID, credit, nil, &cache)
+		}
+		return nil
 	})
-	if err == nil && credit > 0 {
+	if err != nil {
+		return nil, err
+	}
+	if credit > 0 {
 		syncCreditUserQuotaCache(userID, credit, "activity reward", cache)
 	}
-	return &result, err
+	if showcase {
+		activityWinnersCache.Store(nil)
+	}
+	return results, nil
 }
 
 func activityCode() (string, error) {

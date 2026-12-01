@@ -17,15 +17,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { toast } from 'sonner'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { ActivityCenter } from '..'
-import type { ActivityStatus, Product } from '../api'
+import type { ActivityStatus, Product, Winners } from '../api'
 
 vi.mock('@/hooks/use-status', () => ({
   useStatus: () => ({
@@ -33,7 +34,10 @@ vi.mock('@/hooks/use-status', () => ({
   }),
 }))
 
-function fixture(overrides: Partial<ActivityStatus> = {}) {
+function fixture(
+  overrides: Partial<ActivityStatus> = {},
+  winners: Winners = { winners: [], balance_count: 0 }
+) {
   const status: ActivityStatus = {
     account: {
       user_id: 1,
@@ -70,7 +74,8 @@ function fixture(overrides: Partial<ActivityStatus> = {}) {
       checkin_bonus_min: 160,
       checkin_bonus_max: 400,
       draw_cost: 100,
-      draw_limit: 5,
+      draw_limit: 10,
+      batch_size: 10,
       pity_after: 50,
       points_per_cny: 10,
       eligibility_cents: 1000,
@@ -92,9 +97,10 @@ function fixture(overrides: Partial<ActivityStatus> = {}) {
   }
   useAuthStore.getState().auth.setUser({ id: 1, username: 'tester', role: 1 })
   vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
-    let data: ActivityStatus | Product[] | never[] = []
+    let data: ActivityStatus | Product[] | Winners | never[] = []
     if (url === '/api/activity') data = status
     if (url === '/api/activity/products') data = [product]
+    if (url === '/api/activity/winners') data = winners
     return { data: { success: true, data } }
   })
   const client = new QueryClient({
@@ -176,36 +182,100 @@ it('shows the received points and disables the check-in button after success', a
   ).toBeDisabled()
 })
 
+it('starts a fresh visible cycle after yesterday completed seven days', async () => {
+  fixture({ checked_in_today: false, checkin_claimed: 7 })
+  expect(await screen.findAllByText('Pending')).toHaveLength(7)
+  expect(screen.queryByText('Claimed')).not.toBeInTheDocument()
+  expect(
+    screen.getByRole('button', { name: 'Claim daily points' })
+  ).toBeEnabled()
+})
+
 it('retries a timed-out draw with the same key and reveals the returned prize', async () => {
   fixture()
+  const draw = {
+    id: 1,
+    user_id: 1,
+    prize: 'coins_small',
+    amount: 3,
+    quota: 0,
+    guaranteed: false,
+    pool_version: 1,
+    created_at: 1,
+  }
   const post = vi
     .spyOn(api, 'post')
     .mockRejectedValueOnce(new Error('timeout'))
-    .mockResolvedValueOnce({
-      data: {
-        success: true,
-        data: {
-          id: 1,
-          user_id: 1,
-          prize: 'coins_small',
-          amount: 3,
-          quota: 0,
-          guaranteed: false,
-          pool_version: 1,
-          created_at: 1,
-        },
-      },
-    })
+    .mockResolvedValueOnce({ data: { success: true, data: [draw] } })
   const user = userEvent.setup()
   await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
   await user.click(screen.getByRole('button', { name: 'Draw · 100 points' }))
   await user.click(
     await screen.findByRole('button', { name: 'Draw · 100 points' })
   )
-  expect(
-    await screen.findByRole('status', {}, { timeout: 4000 })
-  ).toHaveTextContent('3 shop coins')
+  expect(await screen.findByRole('status')).toHaveTextContent('+3 Shop coins')
   expect(post.mock.calls[0][1]).toEqual(post.mock.calls[1][1])
+})
+
+it('sends one request for a ten-draw and reveals every prize', async () => {
+  fixture({
+    account: {
+      user_id: 1,
+      points: 5000,
+      coins: 100,
+      last_checkin: '',
+      streak: 0,
+      draw_count: 0,
+      pity: 0,
+      eligible: true,
+      eligibility_date: '2026-11-29',
+    },
+  })
+  const draws = Array.from({ length: 10 }, (_, index) => ({
+    id: index + 1,
+    user_id: 1,
+    prize: index === 9 ? 'balance1' : 'points50',
+    amount: index === 9 ? 10 : 50,
+    quota: index === 9 ? 1000 : 0,
+    guaranteed: index === 9,
+    pool_version: 1,
+    created_at: 1,
+  }))
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true, data: draws } })
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
+  await user.click(screen.getByRole('button', { name: /Draw ten times/ }))
+  expect(post).toHaveBeenCalledExactlyOnceWith('/api/activity/draw', {
+    request_key: expect.any(String),
+    count: 10,
+  })
+  expect(await screen.findByRole('status')).toHaveTextContent('+450 Points')
+  expect(screen.getAllByText('+50')).toHaveLength(9)
+})
+
+it('disables the ten-draw when today has fewer than ten draws left', async () => {
+  fixture({
+    account: {
+      user_id: 1,
+      points: 5000,
+      coins: 100,
+      last_checkin: '',
+      streak: 0,
+      draw_count: 6,
+      pity: 0,
+      eligible: true,
+      eligibility_date: '2026-11-29',
+    },
+  })
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
+  expect(screen.getByRole('button', { name: /Draw ten times/ })).toBeDisabled()
+  expect(screen.getByText('A ten-draw needs 10 draws left today')).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Draw · 100 points' })
+  ).toBeEnabled()
 })
 
 it('explains why the draw is unavailable instead of only disabling the button', async () => {
@@ -313,6 +383,76 @@ it('requires confirmation and sends exactly the displayed product price', async 
   expect(await screen.findByText('a'.repeat(48))).toBeVisible()
 })
 
+it('reveals every ten-draw result immediately when the animation is skipped', async () => {
+  vi.spyOn(window, 'matchMedia').mockReturnValue({
+    matches: false,
+  } as MediaQueryList)
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+  fixture({
+    account: {
+      user_id: 1,
+      points: 5000,
+      coins: 100,
+      last_checkin: '',
+      streak: 0,
+      draw_count: 0,
+      pity: 0,
+      eligible: true,
+      eligibility_date: '2026-11-29',
+    },
+  })
+  const draws = Array.from({ length: 10 }, (_, index) => ({
+    id: index + 1,
+    user_id: 1,
+    prize: 'points50',
+    amount: 50,
+    quota: 0,
+    guaranteed: false,
+    pool_version: 1,
+    created_at: 1,
+  }))
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: draws },
+  })
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
+  await user.click(screen.getByRole('button', { name: /Draw ten times/ }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Skip animation' })
+  )
+  expect(screen.queryByRole('button', { name: 'Skip animation' })).toBeNull()
+  expect(screen.getAllByText('+50')).toHaveLength(10)
+  expect(await screen.findByRole('status')).toHaveTextContent('+500 Points')
+})
+
+it('shows only masked recent wins and falls back to the real total', async () => {
+  fixture(
+    {},
+    {
+      winners: [
+        { id: 2, name: '张***三', prize: 'balance1', amount: 10, quota: 1000 },
+        { id: 1, name: 'l***r', prize: 'coins_large', amount: 15, quota: 0 },
+      ],
+      balance_count: 3,
+    }
+  )
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
+  expect(await screen.findByText('Recent big wins')).toBeVisible()
+  expect(screen.getByText('张***三')).toBeVisible()
+  expect(screen.getByText('l***r')).toBeVisible()
+})
+
+it('replaces an empty winner feed with the 30-day balance total', async () => {
+  fixture({}, { winners: [], balance_count: 7 })
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
+  expect(
+    await screen.findByText('Balance rewards sent in the last 30 days: 7')
+  ).toBeVisible()
+  expect(screen.queryByText('Recent big wins')).toBeNull()
+})
+
 it('keeps history accessible when the activity is paused', async () => {
   const setup = fixture()
   setup.status.config.enabled = false
@@ -339,4 +479,112 @@ it('groups administrator settings and reuses the site exchange rate', async () =
   expect(screen.getByText('Contact and currency')).toBeVisible()
   expect(screen.queryByLabelText('CNY exchange rates')).not.toBeInTheDocument()
   expect(screen.getByText(/USD 1 = 7\.2 CNY/, { exact: false })).toBeVisible()
+})
+
+it('keeps probabilities in the rules dialog instead of on the wheel', async () => {
+  fixture()
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
+  expect(screen.getByRole('img', { name: 'Prize pool' })).toBeVisible()
+  expect(screen.queryByText('0.01%')).not.toBeInTheDocument()
+  await user.click(
+    screen.getByRole('button', { name: 'Draw rules and probabilities' })
+  )
+  expect(
+    within(await screen.findByRole('dialog')).getByText('0.01%')
+  ).toBeVisible()
+  await user.keyboard('{Escape}')
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  )
+})
+
+it('uses the server prize with reduced motion and sends no reward fields', async () => {
+  vi.spyOn(window, 'matchMedia').mockReturnValue({
+    matches: true,
+  } as MediaQueryList)
+  fixture()
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: [
+        {
+          id: 1,
+          user_id: 1,
+          prize: 'balance10',
+          amount: 100,
+          quota: 5000000,
+          guaranteed: false,
+          pool_version: 1,
+          created_at: 1,
+        },
+      ],
+    },
+  })
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
+  await user.click(screen.getByRole('button', { name: 'Draw · 100 points' }))
+  expect(await screen.findByRole('status')).toHaveTextContent('This round')
+  expect(post).toHaveBeenCalledExactlyOnceWith('/api/activity/draw', {
+    request_key: expect.any(String),
+    count: 1,
+  })
+})
+
+it('reports a server rejection and restores the draw button', async () => {
+  fixture()
+  const notification = vi.spyOn(toast, 'error')
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: false, message: 'Insufficient points' },
+  })
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
+  await user.click(screen.getByRole('button', { name: 'Draw · 100 points' }))
+  await waitFor(() => expect(notification).toHaveBeenCalled())
+  expect(
+    await screen.findByRole('button', { name: 'Draw · 100 points' })
+  ).toBeEnabled()
+  expect(screen.queryByRole('status')).not.toBeInTheDocument()
+})
+
+it('blocks extra clicks while spinning and finishes when the animation is skipped', async () => {
+  vi.spyOn(window, 'matchMedia').mockReturnValue({
+    matches: false,
+  } as MediaQueryList)
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+  fixture()
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: [
+        {
+          id: 2,
+          user_id: 1,
+          prize: 'balance10',
+          amount: 100,
+          quota: 5000000,
+          guaranteed: false,
+          pool_version: 1,
+          created_at: 1,
+        },
+      ],
+    },
+  })
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
+  await user.click(screen.getByRole('button', { name: 'Draw · 100 points' }))
+  const spinButton = await screen.findByRole('button', {
+    name: 'Draw · 100 points',
+  })
+  expect(spinButton).toBeDisabled()
+  await user.click(spinButton)
+  expect(post).toHaveBeenCalledTimes(1)
+  await user.click(
+    await screen.findByRole('button', { name: 'Skip animation' })
+  )
+  expect(screen.queryByRole('button', { name: 'Skip animation' })).toBeNull()
+  expect(await screen.findByRole('status')).toHaveTextContent('This round')
+  expect(
+    screen.getByRole('button', { name: 'Draw · 100 points' })
+  ).toBeEnabled()
 })

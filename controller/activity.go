@@ -71,6 +71,7 @@ func GetActivity(c *gin.Context) {
 			"checkin_bonus_max": model.ActivityCheckinBonusMax,
 			"draw_cost":         model.ActivityDrawCost,
 			"draw_limit":        model.ActivityDrawLimit,
+			"batch_size":        model.ActivityBatchSize,
 			"pity_after":        model.ActivityPityAfter,
 			"points_per_cny":    model.ActivityPointsPerCNY,
 			"eligibility_cents": model.ActivityEligibilityCents,
@@ -86,13 +87,26 @@ func ActivityCheckin(c *gin.Context) {
 func ActivityDraw(c *gin.Context) {
 	var request struct {
 		RequestKey string `json:"request_key"`
+		Count      int    `json:"count"`
 	}
 	if c.ShouldBindJSON(&request) != nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	draw, err := model.ActivityDrawOnce(c.GetInt("id"), request.RequestKey)
-	activityResponse(c, draw, err)
+	if request.Count == 0 {
+		request.Count = 1
+	}
+	if request.Count != 1 && request.Count != model.ActivityBatchSize {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	draws, err := model.ActivityDraws(c.GetInt("id"), request.RequestKey, request.Count)
+	activityResponse(c, draws, err)
+}
+
+func GetActivityWinners(c *gin.Context) {
+	winners, err := model.GetActivityWinners()
+	activityResponse(c, winners, err)
 }
 
 func ActivityRedeem(c *gin.Context) {
