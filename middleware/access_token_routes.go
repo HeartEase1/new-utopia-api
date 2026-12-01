@@ -138,6 +138,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	// Activity assets and administration require a dashboard login session.
 	"GET /api/activity":                     accessTokenSessionRule,
 	"GET /api/activity/products":            accessTokenSessionRule,
+	"GET /api/activity/winners":             accessTokenSessionRule,
 	"GET /api/activity/records/:kind":       accessTokenSessionRule,
 	"POST /api/activity/checkin":            accessTokenSessionRule,
 	"POST /api/activity/draw":               accessTokenSessionRule,

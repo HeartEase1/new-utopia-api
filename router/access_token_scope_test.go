@@ -134,6 +134,7 @@ func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 	for _, key := range []string{
 		"GET /api/activity",
 		"GET /api/activity/products",
+		"GET /api/activity/winners",
 		"GET /api/activity/records/:kind",
 		"POST /api/activity/checkin",
 		"POST /api/activity/draw",

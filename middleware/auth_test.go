@@ -458,10 +458,13 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 	router.GET("/api/user/self", UserAuth(), ok)
 	router.GET("/api/user/access_tokens", UserAuth(), ok)
 	router.GET("/api/activity", UserAuth(), ok)
+	router.GET("/api/activity/winners", UserAuth(), ok)
 	bundle, err := service.CreateLoginSession(admin.Id, "password", "127.0.0.1", "activity-route-test")
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, middlewareBearerRequest(router, "/api/activity", bundle.AccessToken).Code)
 	assert.Equal(t, http.StatusUnauthorized, middlewareBearerRequest(router, "/api/activity", "").Code)
+	assert.Equal(t, http.StatusOK, middlewareBearerRequest(router, "/api/activity/winners", bundle.AccessToken).Code)
+	assert.Equal(t, http.StatusUnauthorized, middlewareBearerRequest(router, "/api/activity/winners", "").Code)
 	router.GET("/api/undeclared", UserAuth(), ok)
 	router.GET("/api/channel/", AdminAuth(), RequirePermission(authz.ChannelRead), ok)
 	router.GET("/api/pricing", TryUserAuth(), ok)
@@ -475,6 +478,8 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 		{name: "undeclared route", path: "/api/undeclared", token: profile, status: http.StatusForbidden, code: "ACCESS_TOKEN_ROUTE_UNDECLARED", reason: "route_undeclared"},
 		{name: "activity rejects personal token", path: "/api/activity", token: profile, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
 		{name: "activity rejects legacy token", path: "/api/activity", token: legacy, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
+		{name: "winners rejects personal token", path: "/api/activity/winners", token: profile, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
+		{name: "winners rejects legacy token", path: "/api/activity/winners", token: legacy, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
 		{name: "session route", path: "/api/user/access_tokens", token: profile, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
 		{name: "permission route with its scope", path: "/api/channel/", token: channel, status: http.StatusOK},
 		{name: "permission route without its scope", path: "/api/channel/", token: profile, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED", reason: "scope_denied"},
