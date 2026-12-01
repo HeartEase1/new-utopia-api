@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Sparkles, Ticket, Volume2, VolumeX } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -38,9 +38,14 @@ import {
   type Winners,
 } from './api'
 import { Celebration } from './celebration'
-import { DrawResultDialog, PrizeMark } from './draw-result'
+import { DrawResultDialog, PrizeMark, RevealRays } from './draw-result'
 import { DrawRules } from './draw-rules'
-import { bestDraw, celebrationTier, PRIZE_RARITY } from './prize-rarity'
+import {
+  bestDraw,
+  celebrationTier,
+  layoutPrizes,
+  PRIZE_RARITY,
+} from './prize-rarity'
 import { PrizeWheel, type WheelPhase } from './prize-wheel'
 import { ActivityRecords } from './records'
 import { haptic, useDrawSound } from './use-draw-sound'
@@ -48,7 +53,6 @@ import { WinnerTicker } from './winner-ticker'
 
 const SPIN_EASING = 'cubic-bezier(0.15, 0.85, 0.12, 1)'
 const LAND_EASING = 'cubic-bezier(0.12, 0.62, 0.1, 1)'
-const BURST_EASING = 'cubic-bezier(0.4, 0, 0.6, 1)'
 
 function prefersReducedMotion() {
   return (
@@ -98,6 +102,7 @@ export function DrawPanel(props: {
   const [impact, setImpact] = useState(0)
   const [flash, setFlash] = useState(0)
   const [celebration, setCelebration] = useState({ tier: 0, nonce: 0 })
+  const [landed, setLanded] = useState<Draw | null>(null)
   const rotationRef = useRef(0)
   const timers = useRef<number[]>([])
   const mounted = useRef(true)
@@ -121,27 +126,39 @@ export function DrawPanel(props: {
     }
   }, [])
 
-  const step = 360 / Math.max(1, prizes.length)
-  // Always spin forward so the wheel never jerks backwards.
+  // Display order only: the server rolls by weight and the pointer is turned
+  // onto the winning sector, so the arrangement changes no odds. Jackpots are
+  // spread out with common prizes beside them, the way real wheels are drawn.
+  const layout = useMemo(() => layoutPrizes(prizes), [prizes])
+  const count = Math.max(1, layout.length)
+  const step = 360 / count
+
+  // The pointer sits at the top, so a sector rests under it when the face is at
+  // `360 - index * step`. The wheel always turns forward; a stop that needs no
+  // movement gets one extra turn so the spin never looks frozen.
   const spinTo = (
     index: number,
     addTurns: number,
     ms: number,
     curve: string
   ) => {
-    const target = (360 - index * step) % 360
+    const target = (((360 - index * step) % 360) + 360) % 360
     const current = rotationRef.current
     const delta = (((target - current) % 360) + 360) % 360
-    rotationRef.current = current + addTurns * 360 + delta
+    let next = current + addTurns * 360 + delta
+    if (next === current) next += 360
+    rotationRef.current = next
     setDuration(ms)
     setEasing(curve)
-    setRotation(rotationRef.current)
+    setRotation(next)
   }
-  const prizeIndex = (key: string) =>
-    Math.max(
-      0,
-      prizes.findIndex((prize) => prize.key === key)
-    )
+  const prizeIndex = (key: string) => {
+    const index = layout.findIndex((prize) => prize.key === key)
+    return index < 0 ? 0 : index
+  }
+  // Three sectors before the target: the slow creep starts there and crawls
+  // across whatever sits between, which the layout keeps as a gold neighbour.
+  const approachFrom = (index: number) => (index + 3) % count
 
   const impactAt = (tier: number) => {
     setImpact((previous) => previous + 1)
@@ -154,6 +171,7 @@ export function DrawPanel(props: {
     if (!mounted.current) return
     clearTimers()
     setRevealed(draws)
+    setLanded(null)
     setPhase('idle')
     setResultOpen(true)
     const tier = celebrationTier(bestDraw(draws)?.prize ?? 'none')
@@ -174,15 +192,17 @@ export function DrawPanel(props: {
     finish(planned)
   }
 
-  // One draw is a staged ceremony: charge, fast spin, a long suspense creep,
-  // then the landing. Rarer results get a longer suspense.
+  // One draw is a staged ceremony: charge, fast spin, a long suspense creep
+  // across the neighbour sectors, then the landing. Rarer results get a longer
+  // creep, and a win is held on screen before the result sheet opens.
   const runSingle = (draw: Draw) => {
     clearTimers()
     const target = prizeIndex(draw.prize)
     const tier = celebrationTier(draw.prize)
     setPlanned([draw])
     setRevealed([])
-    if (prefersReducedMotion() || prizes.length === 0) {
+    setLanded(null)
+    if (prefersReducedMotion() || count === 0) {
       finish([draw])
       return
     }
@@ -190,14 +210,13 @@ export function DrawPanel(props: {
     sound.riser(600, tier >= 2)
     after(650, () => {
       setPhase('spinning')
-      // Stop three sectors early so the last few steps can carry suspense.
-      spinTo((target + prizes.length - 3) % prizes.length, 5, 1700, SPIN_EASING)
+      spinTo(approachFrom(target), 5, 1700, SPIN_EASING)
       for (let i = 0; i < 9; i++) {
         after(120 + i * 150, () => sound.tick())
       }
-      let suspense = 800
-      if (tier === 1) suspense = 1050
-      if (tier >= 2) suspense = 1900
+      let suspense = 900
+      if (tier === 1) suspense = 1250
+      if (tier >= 2) suspense = 2000
       after(1700, () => {
         setPhase('landing')
         sound.riser(suspense, tier >= 2)
@@ -210,14 +229,16 @@ export function DrawPanel(props: {
         }
         after(suspense, () => {
           impactAt(tier)
-          after(320, () => finish([draw]))
+          if (tier > 0) setLanded(draw)
+          after(tier > 0 ? 900 : 420, () => finish([draw]))
         })
       })
     })
   }
 
-  // Ten draws work as one burst: the wheel keeps turning while all ten results
-  // pop in one after another, then it lands once on the best result.
+  // Ten draws are ten stops of the same wheel. Each prize is revealed exactly
+  // when the pointer reaches its sector, so the strip and the wheel agree; the
+  // rarest result closes the run with the longest creep.
   const runTen = (draws: Draw[]) => {
     clearTimers()
     const ordered = [...draws].sort(
@@ -227,38 +248,66 @@ export function DrawPanel(props: {
     const tier = celebrationTier(best?.prize ?? 'none')
     setPlanned(ordered)
     setRevealed([])
-    if (prefersReducedMotion() || prizes.length === 0) {
+    setLanded(null)
+    if (prefersReducedMotion() || count === 0) {
       finish(ordered)
       return
     }
-    setPhase('burst')
-    sound.riser(400, tier >= 2)
-    // Continuous fast rotation while the results come in.
-    spinTo(
-      (rotationRef.current / step + 6) % prizes.length,
-      7,
-      4200,
-      BURST_EASING
-    )
-    ordered.forEach((draw, index) => {
-      after(240 + index * 190, () => {
-        setRevealed((previous) => [...previous, draw])
-        sound.tick(index === ordered.length - 1)
-        haptic(index === ordered.length - 1 ? [14] : 6)
-      })
-    })
-    const burstEnd = 240 + ordered.length * 190
-    after(burstEnd, () => {
-      setPhase('landing')
-      sound.riser(1500, tier >= 2)
-      spinTo(prizeIndex(best?.prize ?? ''), 1, 1500, LAND_EASING)
-      for (const offset of landingTicks(1500)) {
-        after(offset, () => sound.tick(offset > 1100))
+
+    const revealAt = (index: number) => {
+      setRevealed(ordered.slice(0, index + 1))
+      sound.tick(index === ordered.length - 1)
+      haptic(index === ordered.length - 1 ? [14] : 5)
+    }
+
+    const advance = (index: number) => {
+      if (!mounted.current) return
+      const draw = ordered[index]
+      if (!draw) return
+      const target = prizeIndex(draw.prize)
+      if (index < ordered.length - 1) {
+        // Short hop: the wheel moves just enough to reach the next sector.
+        spinTo(target, 0, 430, SPIN_EASING)
+        after(430, () => {
+          revealAt(index)
+          after(90, () => advance(index + 1))
+        })
+        return
       }
-      after(1500, () => {
-        impactAt(tier)
-        after(320, () => finish(ordered))
+      const drawTier = celebrationTier(draw.prize)
+      let suspense = 1300
+      if (drawTier === 1) suspense = 1600
+      if (drawTier >= 2) suspense = 2100
+      setPhase('landing')
+      spinTo(approachFrom(target), 1, 700, SPIN_EASING)
+      sound.riser(700 + suspense, drawTier >= 2)
+      after(700, () => {
+        spinTo(target, 0, suspense, LAND_EASING)
+        for (const offset of landingTicks(suspense)) {
+          after(offset, () => {
+            sound.tick(offset > suspense * 0.75)
+            haptic(5)
+          })
+        }
+        after(suspense, () => {
+          impactAt(drawTier)
+          revealAt(index)
+          if (drawTier > 0) setLanded(draw)
+          after(drawTier > 0 ? 900 : 420, () => finish(ordered))
+        })
       })
+    }
+
+    setPhase('burst')
+    sound.riser(950, tier >= 2)
+    // Long first spin that settles on the most common result.
+    spinTo(prizeIndex(ordered[0].prize), 5, 950, SPIN_EASING)
+    for (let i = 0; i < 10; i++) {
+      after(i * 95, () => sound.tick())
+    }
+    after(950, () => {
+      revealAt(0)
+      advance(1)
     })
   }
 
@@ -332,7 +381,10 @@ export function DrawPanel(props: {
   const pityNear = pityLeft <= 5
 
   let phaseLabel = ''
-  if (phase === 'charging') phaseLabel = t('Charging the wheel…')
+  if (landed) {
+    phaseLabel =
+      celebrationTier(landed.prize) >= 2 ? t('Big win!') : t('You won')
+  } else if (phase === 'charging') phaseLabel = t('Charging the wheel…')
   else if (phase === 'spinning') phaseLabel = t('Spinning…')
   else if (phase === 'landing') phaseLabel = t('Almost there…')
   else if (phase === 'burst') {
@@ -372,6 +424,19 @@ export function DrawPanel(props: {
           aria-hidden
           className='activity-flash pointer-events-none fixed inset-0 z-50 bg-gradient-to-b from-amber-100/80 via-amber-200/40 to-transparent'
         />
+      )}
+      {landed && (
+        <div
+          aria-hidden
+          className='pointer-events-none fixed inset-0 z-[45] flex items-center justify-center'
+        >
+          <div className='relative flex items-center justify-center'>
+            <RevealRays className='size-[min(90vw,32rem)]' />
+            <div className='activity-reveal relative w-44 sm:w-52'>
+              <PrizeMark draw={landed} size='lg' />
+            </div>
+          </div>
+        </div>
       )}
 
       <Card
@@ -418,7 +483,7 @@ export function DrawPanel(props: {
           >
             <div className='space-y-2 lg:row-span-2 lg:self-center'>
               <PrizeWheel
-                prizes={prizes}
+                prizes={layout}
                 quotaPerBalance={props.data.config.quota_per_balance}
                 rotation={rotation}
                 duration={duration}

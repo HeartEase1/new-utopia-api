@@ -882,12 +882,43 @@ For commercial licensing, please contact support@quantumnous.com
   animation: activity-flash 0.5s ease-out forwards;
 }
 
+@keyframes activity-rays-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.activity-rays {
+  animation: activity-rays-spin 9s linear infinite;
+}
+
+@keyframes activity-reveal-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.4) rotate(-5deg);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.08) rotate(1deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+.activity-reveal {
+  animation: activity-reveal-pop 0.55s cubic-bezier(0.2, 1.3, 0.4, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .activity-charge,
   .activity-tense,
   .activity-impact,
   .activity-card-pop,
-  .activity-flash {
+  .activity-flash,
+  .activity-rays,
+  .activity-reveal {
     animation: none;
   }
 }

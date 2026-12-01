@@ -35,6 +35,18 @@ function prizeValue(draw: Draw, locale: string | undefined) {
   return `+${formatNumber(draw.amount, locale)}`
 }
 
+export function RevealRays(props: { className?: string }) {
+  return (
+    <div
+      aria-hidden
+      className={cn(
+        'activity-rays pointer-events-none absolute rounded-full bg-[repeating-conic-gradient(from_0deg,rgba(251,191,36,0.5)_0deg_5deg,transparent_5deg_18deg)] [mask-image:radial-gradient(circle,black_10%,transparent_68%)]',
+        props.className
+      )}
+    />
+  )
+}
+
 export function PrizeMark(props: { draw: Draw; size?: 'sm' | 'md' | 'lg' }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -128,8 +140,9 @@ export function DrawResultDialog(props: {
     .reduce((sum, draw) => sum + draw.amount, 0)
   const quota = draws.reduce((sum, draw) => sum + draw.quota, 0)
   const won = points > 0 || coins > 0 || quota > 0
+  const bestTier = best ? celebrationTier(best.prize) : 0
   let title = t('Better luck next time')
-  if (best && celebrationTier(best.prize) >= 2) title = t('Big win!')
+  if (bestTier >= 2) title = t('Big win!')
   else if (won) title = t('You won')
   return (
     <Dialog
@@ -158,7 +171,17 @@ export function DrawResultDialog(props: {
     >
       <div className='space-y-4'>
         {draws.length === 1 && draws[0] ? (
-          <PrizeMark draw={draws[0]} size='lg' />
+          <div className='relative flex justify-center py-2'>
+            {bestTier >= 2 && <RevealRays className='size-56' />}
+            <div
+              className={cn(
+                'relative w-full',
+                bestTier >= 2 && 'activity-reveal'
+              )}
+            >
+              <PrizeMark draw={draws[0]} size='lg' />
+            </div>
+          </div>
         ) : (
           <div className='grid grid-cols-5 gap-2'>
             {draws.map((draw) => (

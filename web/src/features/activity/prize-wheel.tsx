@@ -24,6 +24,7 @@ import { cn } from '@/lib/utils'
 
 import type { Prize } from './api'
 import { prizeLabels } from './labels'
+import { JACKPOTS } from './prize-rarity'
 
 const SIZE = 400
 const CENTER = SIZE / 2
@@ -31,10 +32,6 @@ const RADIUS = 192
 const BULBS = 16
 // Vertical middle of a label drawn above the center, before rotation.
 const LABEL_MIDDLE = 73
-
-// Rare prizes are the only ones filled with gold, so the eye finds the jackpot
-// at once while everything else stays quiet against the console background.
-const JACKPOTS = new Set(['balance1', 'balance10', 'coins_large'])
 
 function point(angleDegrees: number, radius: number) {
   const radians = (angleDegrees * Math.PI) / 180

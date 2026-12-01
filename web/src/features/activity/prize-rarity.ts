@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { Draw } from './api'
+import type { Draw, Prize } from './api'
 
 // Reveal order runs from the most common prize to the rarest, so the best
 // result of a ten-draw comes last. The server has already decided every prize.
@@ -48,4 +48,31 @@ export function bestDraw(draws: Draw[]) {
         : top,
     undefined
   )
+}
+
+// Rare prizes are the only ones filled with gold, so the eye finds the jackpot
+// at once while everything else stays quiet against the console background.
+export const JACKPOTS = new Set(['balance1', 'balance10', 'coins_large'])
+
+// Sector order is decoration only: the server rolls by weight and the pointer is
+// then turned onto the winning sector, so rearranging the face changes nothing
+// about the odds. Jackpots are spread evenly around the ring and the common
+// prizes fill the gaps, the way real prize wheels are drawn: a gold sector with
+// cheap ones beside it, never two gold sectors touching.
+export function layoutPrizes(prizes: Prize[]) {
+  const count = prizes.length
+  const jackpots = prizes.filter((prize) => JACKPOTS.has(prize.key))
+  const rest = prizes.filter((prize) => !JACKPOTS.has(prize.key))
+  if (count < 5 || jackpots.length === 0 || rest.length === 0) return prizes
+  const slots: (Prize | undefined)[] = Array.from({ length: count })
+  jackpots.forEach((prize, index) => {
+    slots[Math.round((index * count) / jackpots.length) % count] = prize
+  })
+  let cursor = 0
+  for (let index = 0; index < count; index++) {
+    if (slots[index]) continue
+    slots[index] = rest[cursor % rest.length]
+    cursor++
+  }
+  return slots.map((prize, index) => prize ?? prizes[index])
 }
