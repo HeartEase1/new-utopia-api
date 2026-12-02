@@ -113,11 +113,11 @@ type ActivityPrize struct {
 
 func ActivityPrizes() []ActivityPrize {
 	return []ActivityPrize{
-		{"none", "points", 0, 0, 2000}, {"points50", "points", 50, 50, 2500},
-		{"points100", "points", 100, 100, 2000}, {"points200", "points", 200, 200, 400},
-		{"coins_small", "coins", 1, 5, 1509}, {"coins_medium", "coins", 6, 10, 500},
-		{"coins_large", "coins", 11, 20, 90}, {"balance01", "balance", 1, 1, 500},
-		{"balance1", "balance", 10, 10, 500}, {"balance10", "balance", 100, 100, 1},
+		{"none", "points", 0, 0, 1450}, {"points50", "points", 50, 50, 3700},
+		{"points100", "points", 100, 100, 1800}, {"points200", "points", 200, 200, 200},
+		{"coins_small", "coins", 1, 5, 2400}, {"coins_medium", "coins", 6, 10, 130},
+		{"coins_large", "coins", 11, 20, 19}, {"balance01", "balance", 1, 1, 200},
+		{"balance1", "balance", 10, 10, 100}, {"balance10", "balance", 100, 100, 1},
 	}
 }
 

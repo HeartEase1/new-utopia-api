@@ -49,21 +49,15 @@ import {
 import { PrizeWheel, type WheelPhase } from './prize-wheel'
 import { ActivityRecords } from './records'
 import { haptic, useDrawSound } from './use-draw-sound'
+import { createWheelLanding } from './wheel-motion'
 import { WinnerTicker } from './winner-ticker'
 
 // Wheel motion is driven by requestAnimationFrame rather than CSS transitions so
-// the landing is one continuous deceleration: the pointer slows down over the
-// last sectors and never comes to a stop before the real result. Speed is in
-// degrees per second.
+// the final three sectors have a deliberate, smooth slowdown. Speed is in
+// degrees per second; transient angles stay outside React state.
 const SPIN_SPEED = 1150
-// Easing of a landing: f(t) = 1 - (1 - t)^DECEL_POWER. The derivative at t = 0 is
-// DECEL_POWER, which is what lets a landing start at exactly the current speed,
-// and the tail is long enough that the final three sectors take almost half of
-// the animation.
-const DECEL_POWER = 2.9
 
 type Ease = (t: number) => number
-const easeLand: Ease = (t) => 1 - Math.pow(1 - t, DECEL_POWER)
 const easeSmooth: Ease = (t) => t * t * (3 - 2 * t)
 const easeIn: Ease = (t) => Math.pow(t, 1.6)
 
@@ -142,7 +136,7 @@ export function DrawPanel(props: {
   // Sector currently under the pointer for a given face angle. The pointer sits
   // at the top, so sector i rests under it when the face is at `360 - i * step`.
   const pointerSector = (angle: number) =>
-    Math.floor((((-angle % 360) + 360) % 360) / step) % count
+    Math.round((((-angle % 360) + 360) % 360) / step) % count
 
   // Paints the face and clicks once per sector, but only while the wheel is slow
   // enough for the eye to follow it; at speed it is a blur and stays silent.
@@ -212,9 +206,8 @@ export function DrawPanel(props: {
     stopFrames()
   }
 
-  // Lands on `index` in one continuous deceleration: the wheel keeps its speed
-  // as it enters the last couple of sectors, then bleeds it off smoothly and
-  // comes to rest on the awarded sector. There is no stop-and-go anywhere.
+  // Cruise quickly, ease into the final three sectors, then settle at the
+  // awarded sector's centre. Each phase joins without stopping or jumping.
   const landTo = (
     index: number,
     speed: number,
@@ -222,13 +215,17 @@ export function DrawPanel(props: {
     intense: boolean,
     done?: () => void
   ) => {
-    const target = (((360 - index * step) % 360) + 360) % 360
     const current = angleRef.current
-    const delta = (((target - current) % 360) + 360) % 360
-    const distance = turns * 360 + delta
-    const ms = (distance * DECEL_POWER * 1000) / Math.max(700, speed)
-    sound.riser(ms, intense)
-    animateTo(current + distance, ms, easeLand, done)
+    const motion = createWheelLanding(current, index, count, speed, turns)
+    sound.riser(motion.duration, intense)
+    animateTo(
+      motion.target,
+      motion.duration,
+      (t) =>
+        (motion.angleAt(t * motion.duration) - current) /
+        (motion.target - current),
+      done
+    )
   }
 
   // From a standing wheel: a short spin-up first, then the landing.
@@ -281,10 +278,7 @@ export function DrawPanel(props: {
     finish(planned)
   }
 
-  // One draw is a single continuous landing: the wheel is already turning when
-  // the result arrives, and it decelerates from that speed across the last
-  // sectors — over the gold neighbour — until it stops on the awarded sector.
-  // It never pauses on an intermediate prize and then jumps.
+  // The server has already chosen the result; animate to that exact sector.
   const runSingle = (draw: Draw) => {
     stopSpin()
     clearTimers()
@@ -293,7 +287,10 @@ export function DrawPanel(props: {
     setPlanned([draw])
     setRevealed([])
     setLanded(null)
-    if (prefersReducedMotion() || count === 0) {
+    if (prefersReducedMotion() || layout.length === 0) {
+      const angle = (360 - target * step) % 360
+      paint(angle)
+      setRotation(angle)
       finish([draw])
       return
     }
@@ -330,7 +327,10 @@ export function DrawPanel(props: {
     setPlanned(ordered)
     setRevealed([])
     setLanded(null)
-    if (prefersReducedMotion() || count === 0) {
+    if (prefersReducedMotion() || layout.length === 0) {
+      const angle = (360 - prizeIndex(best?.prize ?? 'none') * step) % 360
+      paint(angle)
+      setRotation(angle)
       finish(ordered)
       return
     }
@@ -359,8 +359,7 @@ export function DrawPanel(props: {
         })
         return
       }
-      // Finale: a short spin-up, then one long landing that crawls over the
-      // gold neighbour before settling on the last prize.
+      // Finale uses the same three-sector slowdown as a single draw.
       const drawTier = celebrationTier(draw.prize)
       setPhase('landing')
       const turns = 2
@@ -385,9 +384,9 @@ export function DrawPanel(props: {
       advance(1)
     }
     if (speedRef.current < 600) {
-      landFromRest(first, 1.5, tier >= 2, revealFirst)
+      landFromRest(first, 2, tier >= 2, revealFirst)
     } else {
-      landTo(first, speedRef.current, 1.5, tier >= 2, revealFirst)
+      landTo(first, speedRef.current, 2, tier >= 2, revealFirst)
     }
   }
 
@@ -402,12 +401,14 @@ export function DrawPanel(props: {
       return draws
     },
     onSuccess: async (draws) => {
+      if (!mounted.current) return
       if (draws.length === 1) runSingle(draws[0])
       else runTen(draws)
       void winners.refetch()
       await props.onSuccess()
     },
     onError: (error) => {
+      if (!mounted.current) return
       stopSpin()
       clearTimers()
       if (prefersReducedMotion()) {
@@ -435,7 +436,7 @@ export function DrawPanel(props: {
     // Sound must be unlocked by this click; the wheel starts turning now, not
     // when the server answers.
     sound.tick()
-    freeSpin()
+    if (!prefersReducedMotion()) freeSpin()
     mutation.mutate(count)
   }
 

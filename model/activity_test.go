@@ -43,6 +43,30 @@ func activityFixture(t *testing.T) (User, ActivityConfig) {
 	return user, config
 }
 
+func TestActivityDefaultRewardMix(t *testing.T) {
+	weights := make([]int, 0, 10)
+	for _, prize := range ActivityPrizes() {
+		weights = append(weights, prize.Weight)
+	}
+	encoded, err := common.Marshal(weights)
+	require.NoError(t, err)
+	pool, err := ActivityPool(ActivityConfig{Weights: string(encoded)})
+	require.NoError(t, err)
+	actual := make(map[string]int, len(pool))
+	for _, prize := range pool {
+		actual[prize.Key] = prize.Weight
+	}
+	assert.Equal(t, map[string]int{
+		"none": 1450, "points50": 3700, "points100": 1800, "points200": 200,
+		"coins_small": 2400, "coins_medium": 130, "coins_large": 19,
+		"balance01": 200, "balance1": 100, "balance10": 1,
+	}, actual, "ordinary draws favor small rewards while keeping balance and large rewards rare")
+	custom, err := ActivityPool(ActivityConfig{Weights: "[10000,0,0,0,0,0,0,0,0,0]"})
+	require.NoError(t, err)
+	assert.Equal(t, 10000, custom[0].Weight, "existing administrator probabilities take precedence over defaults")
+	assert.Zero(t, custom[8].Weight)
+}
+
 func TestActivityCheckinCycleAndLegacyClaim(t *testing.T) {
 	user, _ := activityFixture(t)
 	now := time.Now().In(activityZone).AddDate(0, 0, -8)
