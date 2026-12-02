@@ -212,9 +212,9 @@ export function DrawPanel(props: {
     stopFrames()
   }
 
-  // Puts `index` under the pointer in one uninterrupted deceleration. The
-  // duration follows from the speed the wheel already carries, so the hand-off
-  // keeps its velocity and the pointer never pauses before the real result.
+  // Lands on `index` in one continuous deceleration: the wheel keeps its speed
+  // as it enters the last couple of sectors, then bleeds it off smoothly and
+  // comes to rest on the awarded sector. There is no stop-and-go anywhere.
   const landTo = (
     index: number,
     speed: number,
