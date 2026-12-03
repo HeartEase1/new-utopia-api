@@ -465,6 +465,30 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, middlewareBearerRequest(router, "/api/activity", "").Code)
 	assert.Equal(t, http.StatusOK, middlewareBearerRequest(router, "/api/activity/winners", bundle.AccessToken).Code)
 	assert.Equal(t, http.StatusUnauthorized, middlewareBearerRequest(router, "/api/activity/winners", "").Code)
+	for _, route := range []struct {
+		pattern, path string
+		admin         bool
+	}{
+		{pattern: "/api/activity/records/:kind/:id", path: "/api/activity/records/draws/1"},
+		{pattern: "/api/activity/result/:kind", path: "/api/activity/result/draw"},
+		{pattern: "/api/activity/admin/daily-summary", path: "/api/activity/admin/daily-summary", admin: true},
+		{pattern: "/api/activity/admin/records/:kind/:id", path: "/api/activity/admin/records/draws/1", admin: true},
+	} {
+		t.Run(route.pattern, func(t *testing.T) {
+			auth := UserAuth()
+			if route.admin {
+				auth = AdminAuth()
+			}
+			router.GET(route.pattern, auth, ok)
+			assert.Equal(t, http.StatusOK, middlewareBearerRequest(router, route.path, bundle.AccessToken).Code)
+			assert.Equal(t, http.StatusUnauthorized, middlewareBearerRequest(router, route.path, "").Code)
+			for _, token := range []string{profile, legacy} {
+				response := middlewareBearerRequest(router, route.path, token)
+				assert.Equal(t, http.StatusForbidden, response.Code)
+				assert.Contains(t, response.Body.String(), `"code":"AUTH_SESSION_REQUIRED"`)
+			}
+		})
+	}
 	router.GET("/api/undeclared", UserAuth(), ok)
 	router.GET("/api/channel/", AdminAuth(), RequirePermission(authz.ChannelRead), ok)
 	router.GET("/api/pricing", TryUserAuth(), ok)
