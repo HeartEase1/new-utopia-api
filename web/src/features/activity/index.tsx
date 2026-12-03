@@ -32,6 +32,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useStatus } from '@/hooks/use-status'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -61,7 +62,14 @@ export function ActivityCenter() {
   const refresh = () =>
     queryClient.invalidateQueries({ queryKey: ['activity'] })
   if (query.isPending) return <LoadingState />
-  if (query.isError) return <ErrorState onRetry={() => void query.refetch()} />
+  if (query.isError) {
+    return (
+      <ErrorState
+        description={getServerErrorMessage(query.error)}
+        onRetry={() => void query.refetch()}
+      />
+    )
+  }
   const data = query.data
   const eligibilityCNY = formatNumber(
     data.rules.eligibility_cents / 100,

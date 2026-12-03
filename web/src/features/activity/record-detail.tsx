@@ -26,6 +26,7 @@ import { LoadingState } from '@/components/loading-state'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { activityGet, type Draw, type Entry, type Order } from './api'
@@ -58,7 +59,12 @@ export function ActivityRecordDetail(props: {
       description={t('Linked charges, rewards and redemption records')}
     >
       {query.isPending && <LoadingState />}
-      {query.isError && <ErrorState onRetry={() => void query.refetch()} />}
+      {query.isError && (
+        <ErrorState
+          description={getServerErrorMessage(query.error)}
+          onRetry={() => void query.refetch()}
+        />
+      )}
       <div className='space-y-3'>
         {query.data?.entries.map((entry) => (
           <div

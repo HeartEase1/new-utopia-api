@@ -40,6 +40,7 @@ import { useDebounce } from '@/hooks/use-debounce'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -419,7 +420,12 @@ export function ActivityRecords(props: {
         </div>
       </div>
       {query.isPending && <LoadingState />}
-      {query.isError && <ErrorState onRetry={() => void query.refetch()} />}
+      {query.isError && (
+        <ErrorState
+          description={getServerErrorMessage(query.error)}
+          onRetry={() => void query.refetch()}
+        />
+      )}
       {query.data && (
         // The list scrolls inside its own frame: a long history never stretches
         // the page, and the page keeps scrolling once the list reaches its end.

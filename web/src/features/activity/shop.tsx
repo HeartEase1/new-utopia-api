@@ -30,6 +30,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import { ActivityRecovery } from './activity-recovery'
 import {
@@ -89,7 +90,12 @@ export function ActivityShop(props: {
         )}
       </p>
       {query.isPending && <LoadingState />}
-      {query.isError && <ErrorState onRetry={() => void query.refetch()} />}
+      {query.isError && (
+        <ErrorState
+          description={getServerErrorMessage(query.error)}
+          onRetry={() => void query.refetch()}
+        />
+      )}
       {query.data?.length === 0 && (
         <p className='text-muted-foreground py-8 text-center'>
           {t('No products available yet')}

@@ -20,6 +20,15 @@ For commercial licensing, please contact support@quantumnous.com
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
   // Activity rewards, validation messages and dynamic labels.
+  'Invalid redemption code format',
+  'Redemption code not found',
+  'Redemption order not found',
+  'No activity payment record was found for this top-up order',
+  'Unable to connect. Check your network and try again.',
+  'The request timed out. Check the result before retrying.',
+  'Too many requests. Please wait before trying again.',
+  'Activity service is temporarily unavailable. Please try again later.',
+  'Browser storage is unavailable. Allow site storage and check your activity history before retrying.',
   '0.1 balance reward',
   '1 balance reward',
   '10 balance reward',

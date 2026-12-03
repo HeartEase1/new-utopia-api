@@ -24,6 +24,7 @@ import { LoadingState } from '@/components/loading-state'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { activityGet, type ActivityConfig } from './api'
@@ -58,7 +59,12 @@ export function ActivityDailySummary(props: { config: ActivityConfig }) {
       </CardHeader>
       <CardContent className='space-y-3'>
         {query.isPending && <LoadingState />}
-        {query.isError && <ErrorState onRetry={() => void query.refetch()} />}
+        {query.isError && (
+          <ErrorState
+            description={getServerErrorMessage(query.error)}
+            onRetry={() => void query.refetch()}
+          />
+        )}
         {data && (
           <>
             <p className='text-muted-foreground text-xs'>

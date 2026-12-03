@@ -38,6 +38,7 @@ import { useStatus } from '@/hooks/use-status'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -146,7 +147,10 @@ function PrizeSummary() {
       </CardHeader>
       <CardContent>
         {summary.isError && (
-          <ErrorState onRetry={() => void summary.refetch()} />
+          <ErrorState
+            description={getServerErrorMessage(summary.error)}
+            onRetry={() => void summary.refetch()}
+          />
         )}
         <StaticDataTable
           data={summary.data ?? []}
@@ -431,7 +435,12 @@ function ProductManager(props: { onSuccess: () => Promise<unknown> }) {
         </Button>
       </CardHeader>
       <CardContent>
-        {query.isError && <ErrorState onRetry={() => void query.refetch()} />}
+        {query.isError && (
+          <ErrorState
+            description={getServerErrorMessage(query.error)}
+            onRetry={() => void query.refetch()}
+          />
+        )}
         <StaticDataTable
           data={query.data ?? []}
           getRowKey={(row) => row.id}

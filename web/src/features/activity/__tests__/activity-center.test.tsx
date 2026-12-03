@@ -26,7 +26,14 @@ import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { ActivityCenter } from '..'
-import type { ActivityStatus, Product, Winners } from '../api'
+import {
+  activityRequestKey,
+  activityGet,
+  activityPost,
+  type ActivityStatus,
+  type Product,
+  type Winners,
+} from '../api'
 
 vi.mock('@/hooks/use-status', () => ({
   useStatus: () => ({
@@ -129,6 +136,51 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
   sessionStorage.clear()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+it('keeps distinct retry keys without crypto.randomUUID until each operation completes', () => {
+  vi.stubGlobal('crypto', {
+    getRandomValues: crypto.getRandomValues.bind(crypto),
+  })
+  const draw = activityRequestKey(1, 'draw')
+  const redeem = activityRequestKey(1, 'redeem')
+  const otherUser = activityRequestKey(2, 'draw')
+  expect(draw.key.length).toBeGreaterThanOrEqual(16)
+  expect(draw.key.length).toBeLessThanOrEqual(60)
+  expect(draw.key).not.toContain('#')
+  expect(new Set([draw.key, redeem.key, otherUser.key]).size).toBe(3)
+  expect(activityRequestKey(1, 'draw').key).toBe(draw.key)
+  draw.complete()
+  expect(activityRequestKey(1, 'draw').key).not.toBe(draw.key)
+  expect(activityRequestKey(1, 'redeem').key).toBe(redeem.key)
+})
+
+it('shows the recharge rejection without crypto.randomUUID and clears the rejected draw', async () => {
+  vi.stubGlobal('crypto', {
+    getRandomValues: crypto.getRandomValues.bind(crypto),
+  })
+  const setup = fixture()
+  setup.status.account.eligible = false
+  setup.status.account.eligibility_date = ''
+  const message = 'Recharge at least CNY 10 in the last 7 days to participate'
+  const notification = vi.spyOn(toast, 'error')
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: false, message, message_key: message },
+  })
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
+  await user.click(screen.getByRole('button', { name: /Single draw/ }))
+  await waitFor(() => expect(notification).toHaveBeenCalledWith(message))
+  expect(post).toHaveBeenCalledExactlyOnceWith('/api/activity/draw', {
+    request_key: expect.any(String),
+    count: 1,
+  })
+  expect(sessionStorage.getItem('activity-request-1-draw')).toBeNull()
+  expect(sessionStorage.getItem('activity-intent-1-draw')).toBeNull()
+  expect(
+    screen.queryByRole('button', { name: 'Recover previous operation' })
+  ).not.toBeInTheDocument()
 })
 
 it('keeps points and shop coins independent and opens their history', async () => {
@@ -216,7 +268,11 @@ it('retries a timed-out draw with the same key and reveals the returned prize', 
   }
   const post = vi
     .spyOn(api, 'post')
-    .mockRejectedValueOnce(new Error('timeout'))
+    .mockRejectedValueOnce({
+      isAxiosError: true,
+      code: 'ECONNABORTED',
+      message: 'timeout',
+    })
     .mockResolvedValueOnce({ data: { success: true, data: [draw] } })
   const user = userEvent.setup()
   await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
@@ -794,4 +850,143 @@ it('lists the eligibility, cost, limit and guarantee rules with live numbers', a
   expect(dialog).toHaveTextContent('up to 10 draws per day')
   expect(dialog).toHaveTextContent('if your last 49 draws')
   expect(within(dialog).getByText('0.01%')).toBeVisible()
+})
+
+it.each([
+  {
+    code: 'ERR_NETWORK',
+    message: 'Unable to connect. Check your network and try again.',
+  },
+  {
+    code: 'ECONNABORTED',
+    message: 'The request timed out. Check the result before retrying.',
+  },
+  {
+    code: 'ETIMEDOUT',
+    message: 'The request timed out. Check the result before retrying.',
+  },
+  {
+    status: 503,
+    message:
+      'Activity service is temporarily unavailable. Please try again later.',
+  },
+  {
+    status: 429,
+    message: 'Too many requests. Please wait before trying again.',
+  },
+])(
+  'explains activity transport failure $code $status without marking it rejected',
+  async ({ code, status, message }) => {
+    const error = {
+      isAxiosError: true,
+      code,
+      message: 'technical detail',
+      response: status ? { status, data: '', headers: {} } : undefined,
+    }
+    vi.spyOn(api, 'get').mockRejectedValue(error)
+    vi.spyOn(api, 'post').mockRejectedValue(error)
+    await expect(activityGet('/products')).rejects.toThrow(message)
+    try {
+      await activityPost('/draw', {
+        request_key: 'transport-test-key',
+        count: 1,
+      })
+      throw new Error('Expected the request to fail')
+    } catch (caught) {
+      expect(caught).toBeInstanceOf(Error)
+      expect((caught as Error).message).toBe(message)
+      expect(caught).not.toHaveProperty('activityRejected')
+    }
+  }
+)
+
+it('retains the failure reason in the shop and recovers with Retry', async () => {
+  fixture()
+  const get = vi.mocked(api.get).getMockImplementation()
+  if (!get) throw new Error('The fixture must provide the API boundary')
+  vi.mocked(api.get).mockImplementation(async (url, config) => {
+    if (url === '/api/activity/products') {
+      return { data: { success: false, message: 'Product is unavailable' } }
+    }
+    return get(url, config)
+  })
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('tab', { name: 'Coin shop' }))
+  expect(await screen.findByText('Product is unavailable')).toBeVisible()
+  vi.mocked(api.get).mockImplementation(get)
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(await screen.findByText('Utopia display')).toBeVisible()
+})
+
+it('explains blocked browser storage and sends no draw request', async () => {
+  fixture()
+  const post = vi.spyOn(api, 'post')
+  const notification = vi.spyOn(toast, 'error')
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
+  vi.stubGlobal('sessionStorage', {
+    getItem: sessionStorage.getItem.bind(sessionStorage),
+    clear: sessionStorage.clear.bind(sessionStorage),
+    setItem: () => {
+      throw new DOMException('blocked', 'SecurityError')
+    },
+  })
+  await user.click(screen.getByRole('button', { name: /Single draw/ }))
+  await waitFor(() =>
+    expect(notification).toHaveBeenCalledWith(
+      'Unable to save this operation in your browser. The request was not sent. Allow site storage and try again.'
+    )
+  )
+  expect(post).not.toHaveBeenCalled()
+  expect(screen.getByRole('button', { name: /Single draw/ })).toBeEnabled()
+})
+
+it('keeps the original key when storage cleanup fails after a successful draw', async () => {
+  fixture()
+  const draw = { id: 42, prize: 'coins_small', amount: 3, quota: 0 }
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true, data: [draw] } })
+  const storage = sessionStorage
+  vi.stubGlobal('sessionStorage', {
+    getItem: storage.getItem.bind(storage),
+    setItem: storage.setItem.bind(storage),
+    clear: storage.clear.bind(storage),
+    removeItem: (key: string) => {
+      if (key === 'activity-intent-1-draw') {
+        throw new DOMException('blocked', 'SecurityError')
+      }
+      storage.removeItem(key)
+    },
+  })
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
+  await user.click(screen.getByRole('button', { name: /Single draw/ }))
+  await screen.findByRole('button', { name: 'Recover previous operation' })
+  expect(storage.getItem('activity-request-1-draw')).toBe(
+    (post.mock.calls[0][1] as { request_key: string }).request_key
+  )
+  vi.unstubAllGlobals()
+  const get = vi.mocked(api.get).getMockImplementation()
+  if (!get) throw new Error('The fixture must provide the API boundary')
+  vi.mocked(api.get).mockImplementation(async (url, config) => {
+    if (url === '/api/activity/result/draw') {
+      return { data: { success: true, data: [draw] } }
+    }
+    return get(url, config)
+  })
+  await user.click(
+    screen.getByRole('button', { name: 'Recover previous operation' })
+  )
+  expect(await screen.findByRole('status')).toHaveTextContent('+3 Shop coins')
+  expect(post).toHaveBeenCalledTimes(1)
+})
+
+it('preserves a specific server reason even when its HTTP status is 503', async () => {
+  const error = {
+    isAxiosError: true,
+    response: { status: 503, data: { message_key: 'Activity is paused' } },
+  }
+  vi.spyOn(api, 'post').mockRejectedValue(error)
+  await expect(activityPost('/draw', {})).rejects.toBe(error)
 })

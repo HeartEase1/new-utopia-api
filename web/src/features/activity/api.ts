@@ -16,8 +16,44 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { isAxiosError } from 'axios'
+import { nanoid } from 'nanoid'
+
 import { api } from '@/lib/api'
-import { requireServerSuccess } from '@/lib/server-error-message'
+import {
+  createServerError,
+  getServerMessage,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
+
+// Keep structured server reasons and original causes (status/Retry-After).
+// Only replace transport/browser diagnostics that users cannot act on.
+export function activityError(error: unknown): unknown {
+  let key: string | undefined
+  if (
+    error instanceof DOMException &&
+    ['SecurityError', 'QuotaExceededError'].includes(error.name)
+  ) {
+    key =
+      'Browser storage is unavailable. Allow site storage and check your activity history before retrying.'
+  } else if (isAxiosError(error) && !getServerMessage(error.response?.data)) {
+    if (
+      error.code === 'ECONNABORTED' ||
+      error.code === 'ETIMEDOUT' ||
+      error.response?.status === 504
+    ) {
+      key = 'The request timed out. Check the result before retrying.'
+    } else if (error.response?.status === 429) {
+      key = 'Too many requests. Please wait before trying again.'
+    } else if (error.response && error.response.status >= 500) {
+      key =
+        'Activity service is temporarily unavailable. Please try again later.'
+    } else if (!error.response && error.code === 'ERR_NETWORK') {
+      key = 'Unable to connect. Check your network and try again.'
+    }
+  }
+  return key ? createServerError({ message_key: key, cause: error }) : error
+}
 
 export type ActivityConfig = {
   id: number
@@ -154,10 +190,14 @@ export async function activityGet<T>(
   path: string,
   params?: Record<string, string | number>
 ) {
-  const response = await api.get<Response<T>>(`/api/activity${path}`, {
-    params,
-  })
-  return requireServerSuccess(response.data).data
+  try {
+    const response = await api.get<Response<T>>(`/api/activity${path}`, {
+      params,
+    })
+    return requireServerSuccess(response.data).data
+  } catch (error) {
+    throw activityError(error)
+  }
 }
 
 export async function activityPost<T>(
@@ -165,14 +205,21 @@ export async function activityPost<T>(
   data: unknown,
   method: 'post' | 'put' = 'post'
 ) {
-  const response = await api[method]<Response<T>>(`/api/activity${path}`, data)
   try {
-    return requireServerSuccess(response.data).data
-  } catch (error) {
-    if (error instanceof Error && !response.data.uncertain) {
-      Object.assign(error, { activityRejected: true })
+    const response = await api[method]<Response<T>>(
+      `/api/activity${path}`,
+      data
+    )
+    try {
+      return requireServerSuccess(response.data).data
+    } catch (error) {
+      if (error instanceof Error && !response.data.uncertain) {
+        Object.assign(error, { activityRejected: true })
+      }
+      throw error
     }
-    throw error
+  } catch (error) {
+    throw activityError(error)
   }
 }
 
@@ -182,7 +229,9 @@ export function activityRequestKey(userId: number, operation: string) {
   const storageKey = `activity-request-${userId}-${operation}`
   let key = sessionStorage.getItem(storageKey)
   if (!key) {
-    key = crypto.randomUUID()
+    // nanoid uses getRandomValues, which also works on HTTP test origins
+    // and browsers that do not expose the secure-context-only randomUUID.
+    key = nanoid()
     sessionStorage.setItem(storageKey, key)
   }
   return { key, complete: () => sessionStorage.removeItem(storageKey) }

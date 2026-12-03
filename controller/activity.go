@@ -1,9 +1,11 @@
 package controller
 
 import (
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -11,6 +13,15 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
+
+// Missing activity records are definite business failures, not an uncertain
+// transaction result. Preserve all other errors for activityResponse to handle.
+func activityRecordError(err error, message string) error {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return common.NewMessage(message)
+	}
+	return err
+}
 
 func activityResponse(c *gin.Context, value any, err error) {
 	if err != nil {
@@ -144,7 +155,7 @@ func ActivityRedeem(c *gin.Context) {
 		return
 	}
 	order, err := model.RedeemActivityProduct(c.GetInt("id"), request.ProductID, request.ExpectedPrice, request.RequestKey)
-	activityResponse(c, order, err)
+	activityResponse(c, order, activityRecordError(err, "Product is unavailable"))
 }
 
 func GetActivityRecords(c *gin.Context) {
@@ -240,12 +251,17 @@ func FindActivityOrder(c *gin.Context) {
 	var request struct {
 		Code string `json:"code"`
 	}
-	if c.ShouldBindJSON(&request) != nil || len(request.Code) != 48 {
-		common.ApiErrorT(c, "Invalid parameters")
+	if c.ShouldBindJSON(&request) != nil {
+		common.ApiErrorT(c, "Invalid redemption code format")
+		return
+	}
+	request.Code = strings.TrimSpace(request.Code)
+	if _, err := hex.DecodeString(request.Code); err != nil || len(request.Code) != 48 {
+		common.ApiErrorT(c, "Invalid redemption code format")
 		return
 	}
 	order, err := model.FindActivityOrder(request.Code)
-	activityResponse(c, order, err)
+	activityResponse(c, order, activityRecordError(err, "Redemption code not found"))
 }
 
 func CloseActivityOrder(c *gin.Context) {
@@ -258,7 +274,7 @@ func CloseActivityOrder(c *gin.Context) {
 		return
 	}
 	err := model.CloseActivityOrder(request.ID, c.GetInt("id"), request.Action)
-	activityResponse(c, nil, err)
+	activityResponse(c, nil, activityRecordError(err, "Redemption order not found"))
 }
 
 func RefundActivityPayment(c *gin.Context) {
@@ -271,7 +287,7 @@ func RefundActivityPayment(c *gin.Context) {
 		return
 	}
 	err := model.RecordActivityPaymentRefund(request.TopUpID, request.RefundedCents, c.GetInt("id"))
-	activityResponse(c, nil, err)
+	activityResponse(c, nil, activityRecordError(err, "No activity payment record was found for this top-up order"))
 }
 
 // Cost totals are bounded to the last 30 days, independent of page pagination.
