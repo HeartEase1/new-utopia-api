@@ -24,6 +24,10 @@ export type ActivityConfig = {
   enabled: boolean
   draw_enabled: boolean
   shop_enabled: boolean
+  checkin_paused?: boolean
+  budget_balance?: number
+  budget_points?: number
+  budget_coins?: number
   enabled_at: number
   quota_per_balance: number
   version: number
@@ -54,6 +58,7 @@ export type ActivityAccount = {
   pity: number
   eligible: boolean
   eligibility_date: string
+  eligibility_cents?: number | null
 }
 export type Prize = {
   key: string
@@ -138,7 +143,12 @@ export type Usage = {
   coins: number
   updated_at: number
 }
-type Response<T> = { success: boolean; data: T; message?: string }
+type Response<T> = {
+  success: boolean
+  data: T
+  message?: string
+  uncertain?: boolean
+}
 
 export async function activityGet<T>(
   path: string,
@@ -156,7 +166,14 @@ export async function activityPost<T>(
   method: 'post' | 'put' = 'post'
 ) {
   const response = await api[method]<Response<T>>(`/api/activity${path}`, data)
-  return requireServerSuccess(response.data).data
+  try {
+    return requireServerSuccess(response.data).data
+  } catch (error) {
+    if (error instanceof Error && !response.data.uncertain) {
+      Object.assign(error, { activityRejected: true })
+    }
+    throw error
+  }
 }
 
 // Retain the key across timeouts and reloads until a committed response arrives.

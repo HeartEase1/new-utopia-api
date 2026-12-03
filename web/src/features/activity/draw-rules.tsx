@@ -44,6 +44,9 @@ export function DrawRules(props: { data: ActivityStatus }) {
   )
   const items = [
     t(
+      'Base probabilities exclude the guarantee. Guaranteed draws increase the actual balance payout rate.'
+    ),
+    t(
       'Eligibility: recharge at least CNY {{amount}} in the last 7 days. USD payments count at the site exchange rate. Once confirmed, eligibility lasts until midnight Beijing time.',
       { amount: formatNumber(rules.eligibility_cents / 100, locale) }
     ),

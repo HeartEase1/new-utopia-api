@@ -19,6 +19,7 @@ import (
 
 func activityFixture(t *testing.T) (User, ActivityConfig) {
 	t.Helper()
+	activitySummaryCache = ActivityDailySummary{}
 	tables := []any{&ActivityConfig{}, &ActivityAccount{}, &ActivityEntry{}, &ActivityDraw{}, &ActivityPayment{}, &ActivityProduct{}, &ActivityOrder{}, &ActivityDailyUsage{}, &ActivityDailyRun{}, &Checkin{}, &Midjourney{}}
 	require.NoError(t, DB.AutoMigrate(tables...))
 	require.NoError(t, DB.AutoMigrate(tables...))
@@ -41,6 +42,83 @@ func activityFixture(t *testing.T) (User, ActivityConfig) {
 	require.NoError(t, DB.Create(&ActivityAccount{UserID: user.Id, Points: 2000, Coins: 100}).Error)
 	require.NoError(t, DB.Create(&ActivityPayment{TopUpID: 100000, UserID: user.Id, PaidCents: 1000, CompletedAt: time.Now().Unix()}).Error)
 	return user, config
+}
+
+func TestActivityPauseEligibilityAndLinkedRecords(t *testing.T) {
+	user, config := activityFixture(t)
+	config.CheckinPaused = true
+	config.BudgetPoints = 500
+	config.Weights = "[0,10000,0,0,0,0,0,0,0,0]"
+	_, err := SaveActivityConfig(config)
+	require.NoError(t, err)
+	_, err = ActivityCheckin(user.Id, time.Now())
+	require.Error(t, err)
+	draws, err := ActivityDraws(user.Id, "reporting-ten-draw-001", ActivityBatchSize)
+	require.NoError(t, err)
+	detail, err := GetActivityDetail(user.Id, false, "draws", draws[0].ID)
+	require.NoError(t, err)
+	assert.Len(t, detail.Draws, 10)
+	require.Len(t, detail.Entries, 11)
+	assert.EqualValues(t, -1000, detail.Entries[0].Delta)
+	assert.EqualValues(t, 1500, detail.Entries[10].Balance)
+	recovered, err := GetActivityResult(user.Id, "draw", "reporting-ten-draw-001")
+	require.NoError(t, err)
+	assert.Equal(t, draws, recovered)
+	recovered, err = GetActivityResult(user.Id+1, "draw", "reporting-ten-draw-001")
+	require.NoError(t, err)
+	assert.Nil(t, recovered)
+	_, err = GetActivityDetail(user.Id+1, false, "draws", draws[0].ID)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	_, err = GetActivityDetail(user.Id+1, true, "entries", detail.Entries[0].ID)
+	require.NoError(t, err)
+	var account ActivityAccount
+	require.NoError(t, DB.First(&account, user.Id).Error)
+	require.NotNil(t, account.EligibilityCents)
+	assert.EqualValues(t, 1000, *account.EligibilityCents)
+	require.NoError(t, DB.Model(&ActivityPayment{}).Where("user_id = ?", user.Id).Update("refunded_cents", 1000).Error)
+	require.NoError(t, CheckActivityEligibility(user.Id))
+	require.NoError(t, DB.First(&account, user.Id).Error)
+	assert.EqualValues(t, 1000, *account.EligibilityCents, "qualification shows its saved snapshot, not a new aggregation")
+	require.NoError(t, DB.Model(&account).Update("draw_date", "2000-01-01").Error)
+	_, err = ActivityDraws(user.Id, "reporting-ten-draw-001", 1)
+	require.Error(t, err, "changing a retry's batch size must not charge again")
+}
+
+func TestActivityReportingRefundPrivacyAndDailyTotals(t *testing.T) {
+	user, _ := activityFixture(t)
+	product, err := SaveActivityProduct(ActivityProduct{Name: "reporting", Price: 20, Stock: 2, LimitPerUser: 2, ValidDays: 7, Active: true})
+	require.NoError(t, err)
+	order, err := RedeemActivityProduct(user.Id, product.ID, 20, "reporting-order-001")
+	require.NoError(t, err)
+	require.NoError(t, CloseActivityOrder(order.ID, user.Id, "cancelled"))
+	detail, err := GetActivityDetail(user.Id, false, "orders", order.ID)
+	require.NoError(t, err)
+	require.Len(t, detail.Orders, 1)
+	assert.NotEmpty(t, detail.Orders[0].Code)
+	require.Len(t, detail.Entries, 2)
+	assert.EqualValues(t, 20, detail.Entries[1].Delta)
+	detail, err = GetActivityDetail(user.Id+1, true, "orders", order.ID)
+	require.NoError(t, err)
+	assert.Empty(t, detail.Orders[0].Code)
+	_, err = GetActivityDetail(user.Id+1, false, "orders", order.ID)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	now := time.Now().Unix()
+	require.NoError(t, DB.Create(&[]ActivityEntry{
+		{UserID: user.Id, Asset: "points", Delta: 200, Source: "checkin", CreatedAt: now},
+		{UserID: user.Id, Asset: "points", Delta: -100, Source: "draw_cost", CreatedAt: now},
+		{UserID: user.Id, Asset: "coins", Delta: 91, Source: "consumption", CreatedAt: now},
+		{UserID: user.Id, Asset: "coins", Delta: 8, Source: "consumption", CreatedAt: now - 86400},
+	}).Error)
+	require.NoError(t, DB.Create(&[]ActivityDraw{
+		{UserID: user.Id, RequestKey: "summary-regular", Quota: 100, CreatedAt: now},
+		{UserID: user.Id, RequestKey: "summary-pity", Quota: 1000, Guaranteed: true, CreatedAt: now},
+	}).Error)
+	summary, err := GetActivityDailySummary()
+	require.NoError(t, err)
+	assert.EqualValues(t, 200, summary.Points)
+	assert.EqualValues(t, 91, summary.Coins, "refunds are not newly issued rewards")
+	assert.Zero(t, summary.PendingOrders)
+	assert.ElementsMatch(t, []ActivityDrawTotal{{Count: 1, Quota: 100}, {Guaranteed: true, Count: 1, Quota: 1000}}, summary.Draws)
 }
 
 func TestActivityDefaultRewardMix(t *testing.T) {
@@ -408,11 +486,27 @@ func TestActivityReleasedSchemaUpgrade(t *testing.T) {
 	require.True(t, db.Migrator().HasTable("top_ups"), "initialize this database with the released image first")
 	require.NoError(t, db.Table("top_ups").Where("trade_no = ?", "activity-upgrade-seed").Delete(nil).Error)
 	require.NoError(t, db.Table("top_ups").Create(map[string]any{"user_id": 987654, "trade_no": "activity-upgrade-seed", "money": 12.34, "amount": 123, "status": "success", "payment_provider": "alipay_f2f", "payment_method": "alipay", "complete_time": time.Now().Unix()}).Error)
+	require.NoError(t, db.Table("activity_accounts").Create(map[string]any{"user_id": 987654, "points": 123, "coins": 45, "eligible": true, "eligibility_date": "2026-12-03"}).Error)
+	require.NoError(t, db.Table("activity_configs").Create(map[string]any{"id": 55, "enabled": true, "draw_enabled": true, "shop_enabled": true, "version": 10, "quota_per_balance": 1000, "weights": "[0,10000,0,0,0,0,0,0,0,0]"}).Error)
 	for range 2 {
 		require.NoError(t, migrateDB())
 		require.NoError(t, migrateLOGDB())
 	}
 	var order TopUp
+	var upgradedAccount ActivityAccount
+	require.NoError(t, db.First(&upgradedAccount, 987654).Error)
+	assert.EqualValues(t, 123, upgradedAccount.Points)
+	assert.EqualValues(t, 45, upgradedAccount.Coins)
+	assert.True(t, upgradedAccount.Eligible)
+	assert.Nil(t, upgradedAccount.EligibilityCents, "legacy eligibility has no paid snapshot")
+	var upgradedConfig ActivityConfig
+	require.NoError(t, db.First(&upgradedConfig, 55).Error)
+	assert.True(t, upgradedConfig.Enabled)
+	assert.False(t, upgradedConfig.CheckinPaused)
+	assert.Zero(t, upgradedConfig.BudgetBalance)
+	assert.Zero(t, upgradedConfig.BudgetPoints)
+	assert.Zero(t, upgradedConfig.BudgetCoins)
+	assert.True(t, db.Migrator().HasIndex(&ActivityEntry{}, "idx_activity_entry_time"))
 	require.NoError(t, db.Where("trade_no = ?", "activity-upgrade-seed").First(&order).Error)
 	assert.Equal(t, 12.34, order.Money)
 	assert.EqualValues(t, 123, order.Amount)

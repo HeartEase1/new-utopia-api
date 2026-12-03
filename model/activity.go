@@ -48,6 +48,10 @@ type ActivityConfig struct {
 	Enabled         bool   `json:"enabled"`
 	DrawEnabled     bool   `json:"draw_enabled"`
 	ShopEnabled     bool   `json:"shop_enabled"`
+	CheckinPaused   bool   `json:"checkin_paused"`
+	BudgetBalance   int64  `json:"budget_balance"`
+	BudgetPoints    int64  `json:"budget_points"`
+	BudgetCoins     int64  `json:"budget_coins"`
 	EnabledAt       int64  `json:"enabled_at"`
 	QuotaPerBalance int64  `json:"quota_per_balance"`
 	Version         int64  `json:"version"`
@@ -56,18 +60,19 @@ type ActivityConfig struct {
 }
 
 type ActivityAccount struct {
-	CheckinReward   int64  `json:"checkin_reward" gorm:"-"`
-	UserID          int    `json:"user_id" gorm:"primaryKey"`
-	Points          int64  `json:"points"`
-	Coins           int64  `json:"coins"`
-	PointRemainder  int64  `json:"-"`
-	LastCheckin     string `json:"last_checkin" gorm:"size:10"`
-	Streak          int    `json:"streak"`
-	DrawDate        string `json:"draw_date" gorm:"size:10"`
-	DrawCount       int    `json:"draw_count"`
-	Pity            int    `json:"pity"`
-	EligibilityDate string `json:"eligibility_date" gorm:"size:10"`
-	Eligible        bool   `json:"eligible"`
+	CheckinReward    int64  `json:"checkin_reward" gorm:"-"`
+	UserID           int    `json:"user_id" gorm:"primaryKey"`
+	Points           int64  `json:"points"`
+	Coins            int64  `json:"coins"`
+	PointRemainder   int64  `json:"-"`
+	LastCheckin      string `json:"last_checkin" gorm:"size:10"`
+	Streak           int    `json:"streak"`
+	DrawDate         string `json:"draw_date" gorm:"size:10"`
+	DrawCount        int    `json:"draw_count"`
+	Pity             int    `json:"pity"`
+	EligibilityDate  string `json:"eligibility_date" gorm:"size:10"`
+	Eligible         bool   `json:"eligible"`
+	EligibilityCents *int64 `json:"eligibility_cents"`
 }
 
 type ActivityEntry struct {
@@ -78,7 +83,7 @@ type ActivityEntry struct {
 	Balance   int64  `json:"balance"`
 	Source    string `json:"source" gorm:"size:32"`
 	Reference string `json:"reference" gorm:"size:100;index"`
-	CreatedAt int64  `json:"created_at" gorm:"index:idx_activity_user_id,priority:2"`
+	CreatedAt int64  `json:"created_at" gorm:"index:idx_activity_user_id,priority:2;index:idx_activity_entry_time"`
 }
 
 type ActivityDraw struct {
@@ -163,6 +168,11 @@ func SaveActivityConfig(config ActivityConfig) (ActivityConfig, error) {
 	}
 	if len(config.Contact) > 2000 {
 		return config, common.NewMessage("Invalid parameters")
+	}
+	for _, budget := range []int64{config.BudgetBalance, config.BudgetPoints, config.BudgetCoins} {
+		if budget < 0 || budget > common.MaxWalletQuota {
+			return config, common.NewMessage("Invalid parameters")
+		}
 	}
 	initial, err := GetActivityConfig()
 	if err != nil {
@@ -254,7 +264,7 @@ func ActivityCheckin(userID int, now time.Time) (*ActivityAccount, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !config.Enabled {
+	if !config.Enabled || config.CheckinPaused {
 		return nil, common.NewMessage("Activity is paused")
 	}
 	var account *ActivityAccount
@@ -304,6 +314,7 @@ func activityEligibility(tx *gorm.DB, account *ActivityAccount, now time.Time) (
 		return false, err
 	}
 	account.EligibilityDate, account.Eligible = date, cents >= ActivityEligibilityCents
+	account.EligibilityCents = &cents
 	return account.Eligible, tx.Save(account).Error
 }
 
@@ -369,8 +380,10 @@ func ActivityDraws(userID int, key string, count int) ([]ActivityDraw, error) {
 		return nil, err
 	}
 	// Retries return the committed result even after pause, midnight or expiration.
+	allKeys, _ := activityDrawKeys(key, ActivityBatchSize)
+	allKeys = append(allKeys, key)
 	results := []ActivityDraw{}
-	if err = DB.Where("user_id = ? AND request_key IN ?", userID, keys).Order("id").Find(&results).Error; err != nil {
+	if err = DB.Where("user_id = ? AND request_key IN ?", userID, allKeys).Order("id").Find(&results).Error; err != nil {
 		return nil, err
 	}
 	if len(results) == count {
@@ -402,10 +415,13 @@ func ActivityDraws(userID int, key string, count int) ([]ActivityDraw, error) {
 			return err
 		}
 		results = results[:0]
-		if err = tx.Where("user_id = ? AND request_key IN ?", userID, keys).Order("id").Find(&results).Error; err != nil {
+		if err = tx.Where("user_id = ? AND request_key IN ?", userID, allKeys).Order("id").Find(&results).Error; err != nil {
 			return err
 		}
 		if len(results) > 0 {
+			if len(results) != count {
+				return common.NewMessage("Invalid request key")
+			}
 			return nil
 		}
 		now := time.Now()

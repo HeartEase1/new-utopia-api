@@ -20,7 +20,7 @@ func activityResponse(c *gin.Context, value any, err error) {
 			return
 		}
 		common.SysError("activity request failed: " + err.Error())
-		common.ApiErrorT(c, "Activity request failed; please retry")
+		common.ApiErrorStatus(c, http.StatusOK, common.NewMessage("Activity request failed; please retry"), gin.H{"uncertain": true})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": value})
@@ -82,6 +82,30 @@ func GetActivity(c *gin.Context) {
 func ActivityCheckin(c *gin.Context) {
 	account, err := model.ActivityCheckin(c.GetInt("id"), time.Now())
 	activityResponse(c, account, err)
+}
+
+func GetActivityDetail(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	result, err := model.GetActivityDetail(c.GetInt("id"), c.GetBool("activity_admin"), c.Param("kind"), id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		common.ApiErrorT(c, "Record not found")
+		return
+	}
+	activityResponse(c, result, err)
+}
+
+func ActivityDailySummary(c *gin.Context) {
+	result, err := model.GetActivityDailySummary()
+	activityResponse(c, result, err)
+}
+
+func GetActivityResult(c *gin.Context) {
+	result, err := model.GetActivityResult(c.GetInt("id"), c.Param("kind"), c.Query("request_key"))
+	activityResponse(c, result, err)
 }
 
 func ActivityDraw(c *gin.Context) {

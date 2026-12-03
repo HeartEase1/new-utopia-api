@@ -48,6 +48,7 @@ import {
   type Prize,
   type Product,
 } from './api'
+import { ActivityDailySummary } from './daily-summary'
 import { orderLabels, prizeLabels } from './labels'
 import { ActivityRecords } from './records'
 
@@ -100,6 +101,7 @@ export function ActivityAdmin(props: {
         </TabsTrigger>
       </TabsList>
       <TabsContent value='overview' className='space-y-6 pt-4'>
+        <ActivityDailySummary config={props.data.config} />
         <PrizeSummary />
       </TabsContent>
       {role >= 100 && (
@@ -225,12 +227,57 @@ function Settings(props: {
     <div className='space-y-6'>
       <Card>
         <CardHeader>
+          <CardTitle>{t('Daily issuance warnings')}</CardTitle>
+        </CardHeader>
+        <CardContent className='space-y-3'>
+          <p className='text-muted-foreground text-sm'>
+            {t(
+              'Set whole-unit thresholds; 0 disables a warning. Warnings do not stop rewards.'
+            )}
+          </p>
+          {(
+            [
+              { key: 'budget_balance', label: 'API balance' },
+              { key: 'budget_points', label: 'Points' },
+              { key: 'budget_coins', label: 'Shop coins' },
+            ] as const
+          ).map((item) => (
+            <Label
+              key={item.key}
+              className='flex items-center justify-between gap-4'
+            >
+              {t(item.label)}
+              <Input
+                type='number'
+                min={0}
+                step={1}
+                className='w-40'
+                value={config[item.key] ?? 0}
+                onChange={(event) =>
+                  setConfig({
+                    ...config,
+                    [item.key]: Number(event.target.value),
+                  })
+                }
+              />
+            </Label>
+          ))}
+          <p className='text-muted-foreground text-sm'>
+            {t(
+              'Base probabilities exclude the guarantee. Guaranteed draws increase the actual balance payout rate.'
+            )}
+          </p>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
           <CardTitle>{t('Availability')}</CardTitle>
         </CardHeader>
         <CardContent className='space-y-3'>
           {(
             [
               { key: 'enabled', label: 'Enable activities' },
+              { key: 'checkin_paused', label: 'Pause check-in' },
               { key: 'draw_enabled', label: 'Enable lucky draw' },
               { key: 'shop_enabled', label: 'Enable redemptions' },
             ] as const

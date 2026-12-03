@@ -42,12 +42,12 @@ func ClassifyRelayOutcome(ctx context.Context, info *relaycommon.RelayInfo, apiE
 		return OutcomeIgnored
 	}
 	if stream.Response == relaycommon.ResponseOutcomeFailed {
-		return classifyFailure(false, stream.ErrorCode, stream.ErrorType, stream.ErrorStatus)
+		return classifyFailure(false, stream.ErrorCode, stream.ErrorType, stream.ErrorStatus, "")
 	}
 	if apiErr != nil {
 		root := rootAPIError(apiErr)
 		local := root.GetErrorType() == types.ErrorTypeNewAPIError
-		return classifyFailure(local, string(root.GetErrorCode()), root.ToOpenAIError().Type, root.StatusCode)
+		return classifyFailure(local, string(root.GetErrorCode()), root.ToOpenAIError().Type, root.StatusCode, root.Error())
 	}
 	deadlineExceeded := info.StreamStatus != nil && errors.Is(info.StreamStatus.EndError, context.DeadlineExceeded)
 	if stream.Response == relaycommon.ResponseOutcomeCancelled || stream.EndReason == relaycommon.StreamEndReasonPingFail {
@@ -92,7 +92,7 @@ func rootAPIError(apiErr *types.NewAPIError) *types.NewAPIError {
 	}
 }
 
-func classifyFailure(local bool, code, errorType string, status int) Outcome {
+func classifyFailure(local bool, code, errorType string, status int, message string) Outcome {
 	code, errorType = strings.ToLower(code), strings.ToLower(errorType)
 	if local {
 		if strings.HasPrefix(code, "violation_fee.") {
@@ -104,19 +104,30 @@ func classifyFailure(local bool, code, errorType string, status int) Outcome {
 			types.ErrorCodeInsufficientUserQuota, types.ErrorCodePreConsumeTokenQuotaFailed, types.ErrorCodePromptBlocked:
 			return OutcomeIgnored
 		}
-		return OutcomeFailure
+		// An unstructured upstream HTTP error can be wrapped in a host error.
+		// Only this response envelope uses HTTP fallback; channel configuration
+		// and other local failures must not be hidden by a 4xx status.
+		if types.ErrorCode(code) != types.ErrorCodeBadResponseStatusCode {
+			return OutcomeFailure
+		}
 	}
-	// Specific codes take precedence over broad protocol types, because
-	// providers also report invalid credentials as invalid_request_error.
+	// Check both fields for specific infrastructure failures before considering
+	// broad request types. Some providers attach invalid_request_error to an
+	// expired key, while others attach server_error to malformed user input.
 	for _, value := range []string{code, errorType} {
 		switch value {
 		case "invalid_api_key", "api_key_invalid", "api_key_expired", "api_key_service_blocked", "invalid_authentication",
 			"authentication_error", "unauthenticated", "permission_denied", "permission_error", "access_denied",
 			"insufficient_quota", "quota_exceeded", "resource_exhausted", "rate_limit_exceeded", "rate_limit_error",
-			"overloaded_error", "server_error", "internal_error", "service_unavailable", "model_not_found",
+			"overloaded_error", "service_unavailable", "model_not_found", "get_channel_failed",
 			"insufficient_user_quota", "pre_consume_token_quota_failed":
 			return OutcomeFailure
+		}
+	}
+	for _, value := range []string{code, errorType} {
+		switch value {
 		case "context_length_exceeded", "invalid_request", "invalid_request_error", "invalid_argument",
+			"unsupported_endpoint", "unsupported_operation", "unsupported_parameter", "invalid_parameter",
 			"sensitive_words_detected", "prompt_blocked", "content_filter", "content_policy_violation", "safety":
 			return OutcomeIgnored
 		}
@@ -127,6 +138,13 @@ func classifyFailure(local bool, code, errorType string, status int) Outcome {
 	switch status {
 	case 400, 405, 409, 413, 415, 422:
 		return OutcomeIgnored
+	case 404:
+		// Compatibility for a gateway that provides no structured rejection code.
+		// Match its explicit endpoint declaration, not arbitrary echoed request
+		// content or every 404 (a broken upstream URL/model is still a failure).
+		if strings.HasPrefix(strings.TrimSpace(message), "本站不提供向量化(embeddings)接口：所有模型均不支持 embedding") {
+			return OutcomeIgnored
+		}
 	}
 	return OutcomeFailure
 }

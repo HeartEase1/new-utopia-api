@@ -51,6 +51,7 @@ import {
   type Usage,
 } from './api'
 import { assetLabels, orderLabels, prizeLabels, sourceLabels } from './labels'
+import { ActivityRecordDetail } from './record-detail'
 
 type RewardRow = Partial<Entry & Draw & Order & Usage> & {
   id: number
@@ -67,6 +68,7 @@ export function ActivityRecords(props: {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const userId = useAuthStore((s) => s.auth.user?.id)
+  const [detailId, setDetailId] = useState<number | null>(null)
   const [page, setPage] = useState(1)
   const [asset, setAsset] = useState(props.initialAsset ?? '')
   const [kind, setKind] = useState(props.kind ?? 'entries')
@@ -268,8 +270,27 @@ export function ActivityRecords(props: {
       }
     )
   }
+  if (kind !== 'usage') {
+    columns.push({
+      id: 'details',
+      header: t('Details'),
+      cell: (row) => (
+        <Button variant='ghost' size='sm' onClick={() => setDetailId(row.id)}>
+          {t('Details')}
+        </Button>
+      ),
+    })
+  }
   return (
     <div className='space-y-3'>
+      {detailId !== null && (
+        <ActivityRecordDetail
+          kind={kind}
+          id={detailId}
+          admin={props.admin}
+          onClose={() => setDetailId(null)}
+        />
+      )}
       {!props.compact && (
         <div className='flex flex-wrap gap-2'>
           <RewardFilter

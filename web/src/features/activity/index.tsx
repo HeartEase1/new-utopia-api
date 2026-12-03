@@ -108,6 +108,11 @@ export function ActivityCenter() {
               </Button>
             ))}
           </div>
+          <p className='text-muted-foreground text-sm'>
+            {t(
+              'Points are for draws; shop coins are for products. Balance prizes go to your API wallet.'
+            )}
+          </p>
           <div className='flex flex-wrap items-center gap-2'>
             {!data.config.enabled && (
               <Badge variant='secondary'>{t('Activity is paused')}</Badge>
@@ -133,6 +138,23 @@ export function ActivityCenter() {
               })}
             </p>
           </div>
+          <p className='text-muted-foreground text-xs'>
+            {data.account.eligibility_date === data.date &&
+            data.account.eligibility_cents != null
+              ? t(
+                  'Last eligibility check: CNY {{paid}} / {{required}} paid in 7 days. Once qualified, access lasts until Beijing midnight.',
+                  {
+                    paid: formatNumber(
+                      data.account.eligibility_cents / 100,
+                      locale
+                    ),
+                    required: eligibilityCNY,
+                  }
+                )
+              : t(
+                  'Eligibility is checked on your first draw or redemption. Qualified access lasts until Beijing midnight; new payments refresh a failed check.'
+                )}
+          </p>
           <Tabs value={tab} onValueChange={(value) => setTab(String(value))}>
             <TabsList className='h-auto max-w-full flex-wrap'>
               <TabsTrigger value='checkin'>{t('Check-in')}</TabsTrigger>
@@ -147,8 +169,20 @@ export function ActivityCenter() {
             </TabsList>
           </Tabs>
           {tab === 'checkin' && <Checkin data={data} onSuccess={refresh} />}
-          {tab === 'draw' && <DrawPanel data={data} onSuccess={refresh} />}
-          {tab === 'shop' && <ActivityShop data={data} onSuccess={refresh} />}
+          {tab === 'draw' && (
+            <DrawPanel
+              key={data.account.user_id}
+              data={data}
+              onSuccess={refresh}
+            />
+          )}
+          {tab === 'shop' && (
+            <ActivityShop
+              key={data.account.user_id}
+              data={data}
+              onSuccess={refresh}
+            />
+          )}
           {tab === 'records' && (
             <ActivityRecords key={asset} initialAsset={asset} />
           )}
@@ -258,6 +292,7 @@ function Checkin(props: {
           <Button
             disabled={
               !props.data.config.enabled ||
+              props.data.config.checkin_paused ||
               checked ||
               mutation.isPending ||
               (turnstile && !token)
@@ -266,6 +301,9 @@ function Checkin(props: {
           >
             {checked ? t('Checked in today') : t('Claim daily points')}
           </Button>
+          {props.data.config.checkin_paused && (
+            <p role='status'>{t('Check-in is paused')}</p>
+          )}
           {awarded !== null && (
             <p role='status'>
               {t('Received {{count}} points', { count: awarded })}

@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { Gift } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -31,15 +31,15 @@ import { Card, CardContent } from '@/components/ui/card'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
+import { ActivityRecovery } from './activity-recovery'
 import {
   activityGet,
-  activityPost,
-  activityRequestKey,
   type ActivityStatus,
   type Order,
   type Product,
 } from './api'
 import { ActivityRecords } from './records'
+import { useActivityAction } from './use-activity-action'
 
 export function ActivityShop(props: {
   data: ActivityStatus
@@ -56,31 +56,36 @@ export function ActivityShop(props: {
     queryFn: () => activityGet<Product[]>('/products'),
     staleTime: 30_000,
   })
-  const mutation = useMutation({
-    mutationFn: async (product: Product) => {
-      const request = activityRequestKey(
-        props.data.account.user_id,
-        `redeem-${product.id}`
-      )
-      const redeemed = await activityPost<Order>('/redeem', {
-        request_key: request.key,
-        product_id: product.id,
-        expected_price: product.price,
-      })
-      request.complete()
-      return redeemed
-    },
+  const action = useActivityAction<
+    { product_id: number; expected_price: number },
+    Order
+  >({
+    userId: props.data.account.user_id,
+    operation: 'redeem',
+    path: '/redeem',
     onSuccess: async (redeemed) => {
       setSelected(null)
       setOrder(redeemed)
       await props.onSuccess()
     },
+    onError: () => {
+      setSelected(null)
+      void props.onSuccess()
+    },
   })
   return (
     <div className='space-y-6'>
+      <ActivityRecovery
+        pending={!!action.pending && !action.isPending}
+        cooldown={action.cooldown}
+        busy={action.isPending}
+        onRetry={() => {
+          if (action.pending) action.run(action.pending)
+        }}
+      />
       <p className='text-muted-foreground text-sm'>
         {t(
-          'Shop coins are awarded after midnight for yesterday’s API consumption. Daily fractions are discarded.'
+          'Yesterday’s API consumption is settled after Beijing midnight: 1 balance earns 1 shop coin, rounded down each day. Fractions do not carry over; 91.78 earns 91 coins.'
         )}
       </p>
       {query.isPending && <LoadingState />}
@@ -138,6 +143,9 @@ export function ActivityShop(props: {
                 <Button
                   className='w-full'
                   disabled={
+                    action.isPending ||
+                    !!action.pending ||
+                    action.cooldown > 0 ||
                     !props.data.config.enabled ||
                     !props.data.config.shop_enabled ||
                     (eligibilityCheckedToday && !props.data.account.eligible) ||
@@ -175,11 +183,16 @@ export function ActivityShop(props: {
         </p>
       ) : null}
       <h2 className='font-semibold'>{t('My redemptions')}</h2>
+      <p className='text-muted-foreground text-sm'>
+        {t(
+          'Pending orders: contact the administrator before expiry. Cancelled or expired orders return coins once; redeemed orders are complete.'
+        )}
+      </p>
       <ActivityRecords kind='orders' compact />
       <ConfirmDialog
         open={selected !== null}
         onOpenChange={(open) => {
-          if (!open && !mutation.isPending) setSelected(null)
+          if (!open && !action.isPending) setSelected(null)
         }}
         title={t('Confirm redemption')}
         desc={
@@ -198,9 +211,15 @@ export function ActivityShop(props: {
           </div>
         }
         confirmText={t('Redeem product')}
-        isLoading={mutation.isPending}
+        isLoading={action.isPending}
+        disabled={action.cooldown > 0 || !!action.pending}
         handleConfirm={() => {
-          if (selected) mutation.mutate(selected)
+          if (selected) {
+            action.run({
+              product_id: selected.id,
+              expected_price: selected.price,
+            })
+          }
         }}
       />
       <Dialog

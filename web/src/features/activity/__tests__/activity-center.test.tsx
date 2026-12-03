@@ -97,10 +97,21 @@ function fixture(
   }
   useAuthStore.getState().auth.setUser({ id: 1, username: 'tester', role: 1 })
   vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
-    let data: ActivityStatus | Product[] | Winners | never[] = []
+    let data: unknown = []
     if (url === '/api/activity') data = status
     if (url === '/api/activity/products') data = [product]
     if (url === '/api/activity/winners') data = winners
+    if (url.startsWith('/api/activity/result/')) data = null
+    if (url === '/api/activity/admin/daily-summary') {
+      data = {
+        date: status.date,
+        updated_at: 1,
+        points: 0,
+        coins: 0,
+        pending_orders: 0,
+        draws: [],
+      }
+    }
     return { data: { success: true, data } }
   })
   const client = new QueryClient({
@@ -210,9 +221,195 @@ it('retries a timed-out draw with the same key and reveals the returned prize', 
   const user = userEvent.setup()
   await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
   await user.click(screen.getByRole('button', { name: /Single draw/ }))
-  await user.click(await screen.findByRole('button', { name: /Single draw/ }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Recover previous operation' })
+  )
   expect(await screen.findByRole('status')).toHaveTextContent('+3 Shop coins')
   expect(post.mock.calls[0][1]).toEqual(post.mock.calls[1][1])
+})
+
+it('preserves the original ten-draw intent after timeout and remount', async () => {
+  const setup = fixture()
+  setup.status.account.points = 5000
+  const post = vi.spyOn(api, 'post').mockRejectedValueOnce(new Error('timeout'))
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
+  await user.click(screen.getByRole('button', { name: /Ten-draw/ }))
+  await screen.findByRole('button', { name: 'Recover previous operation' })
+  await user.click(screen.getByRole('tab', { name: 'Check-in' }))
+  await user.click(screen.getByRole('tab', { name: 'Lucky draw' }))
+  expect(screen.getByRole('button', { name: /Single draw/ })).toBeDisabled()
+  post.mockResolvedValueOnce({
+    data: {
+      success: true,
+      data: Array.from({ length: 10 }, (_, i) => ({
+        id: i + 1,
+        prize: 'points50',
+        amount: 50,
+        quota: 0,
+      })),
+    },
+  })
+  await user.click(
+    screen.getByRole('button', { name: 'Recover previous operation' })
+  )
+  await screen.findByRole('dialog')
+  expect(post.mock.calls[1][1]).toEqual(post.mock.calls[0][1])
+  expect(post.mock.calls[1][1]).toMatchObject({ count: 10 })
+})
+
+it('shows Retry-After cooldown on 429 and blocks extra draws', async () => {
+  fixture()
+  const post = vi.spyOn(api, 'post').mockRejectedValue({
+    isAxiosError: true,
+    response: { status: 429, headers: { 'retry-after': '12' } },
+  })
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
+  await user.click(screen.getByRole('button', { name: /Single draw/ }))
+  expect(
+    await screen.findByText('Too many requests. Retry in 12 seconds.')
+  ).toBeInTheDocument()
+  const retry = screen.getByRole('button', {
+    name: 'Recover previous operation',
+  })
+  expect(retry).toBeDisabled()
+  await user.click(retry)
+  expect(post).toHaveBeenCalledTimes(1)
+})
+
+it('recovers a committed result without posting another draw, even when paused', async () => {
+  const setup = fixture()
+  const post = vi.spyOn(api, 'post').mockRejectedValueOnce(new Error('timeout'))
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('tab', { name: 'Lucky draw' }))
+  await user.click(screen.getByRole('button', { name: /Single draw/ }))
+  await screen.findByRole('button', { name: 'Recover previous operation' })
+  setup.status.config.draw_enabled = false
+  const get = vi.mocked(api.get).getMockImplementation()
+  if (!get) throw new Error('The fixture must provide the API boundary')
+  vi.mocked(api.get).mockImplementation(async (url, config) => {
+    if (url === '/api/activity/result/draw') {
+      return {
+        data: {
+          success: true,
+          data: [{ id: 42, prize: 'coins_small', amount: 3, quota: 0 }],
+        },
+      }
+    }
+    return get(url, config)
+  })
+  await user.click(
+    screen.getByRole('button', { name: 'Recover previous operation' })
+  )
+  expect(await screen.findByRole('status')).toHaveTextContent('+3 Shop coins')
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(sessionStorage.getItem('activity-request-1-draw')).toBeNull()
+})
+
+it('retains the original product and price when recovering a redemption', async () => {
+  fixture()
+  const post = vi.spyOn(api, 'post').mockRejectedValueOnce(new Error('timeout'))
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('tab', { name: 'Coin shop' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Redeem product' })
+  )
+  const confirm = await screen.findByRole('alertdialog')
+  await user.click(
+    within(confirm).getByRole('button', { name: 'Redeem product' })
+  )
+  await screen.findByRole('button', { name: 'Recover previous operation' })
+  expect(screen.getByRole('button', { name: 'Redeem product' })).toBeDisabled()
+  post.mockResolvedValueOnce({
+    data: {
+      success: true,
+      data: {
+        id: 9,
+        name: 'Utopia display',
+        price: 50,
+        expires_at: 1,
+        code: 'test-redemption-code',
+      },
+    },
+  })
+  await user.click(
+    screen.getByRole('button', { name: 'Recover previous operation' })
+  )
+  await screen.findByRole('dialog', { name: 'Redemption confirmed' })
+  expect(post.mock.calls[1][1]).toEqual(post.mock.calls[0][1])
+  expect(post.mock.calls[1][1]).toMatchObject({
+    product_id: 7,
+    expected_price: 50,
+  })
+})
+
+it('pauses check-in independently and explains daily coin settlement', async () => {
+  const setup = fixture()
+  setup.status.config.checkin_paused = true
+  expect(
+    await screen.findByRole('button', { name: 'Claim daily points' })
+  ).toBeDisabled()
+  expect(screen.getByText('Check-in is paused')).toBeInTheDocument()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('tab', { name: 'Coin shop' }))
+  expect(
+    await screen.findByRole('button', { name: 'Redeem product' })
+  ).toBeEnabled()
+  expect(screen.getByText(/91.78 earns 91 coins/)).toBeInTheDocument()
+})
+
+it('shows saved eligibility without querying consumption or payment totals', async () => {
+  const setup = fixture()
+  setup.status.account.eligibility_cents = 1200
+  expect(
+    await screen.findByText(/CNY 12 \/ 10 paid in 7 days/)
+  ).toBeInTheDocument()
+  expect(
+    vi
+      .mocked(api.get)
+      .mock.calls.every(
+        ([url]) =>
+          url === '/api/activity' || url === '/api/activity/records/entries'
+      )
+  ).toBe(true)
+})
+
+it('opens linked details on demand from a history row', async () => {
+  const setup = fixture()
+  const entry = {
+    id: 3,
+    user_id: 1,
+    asset: 'points',
+    delta: -100,
+    balance: 400,
+    source: 'draw_cost',
+    reference: 'original-draw-reference',
+    created_at: 1,
+  }
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    let data: unknown = []
+    if (url === '/api/activity') data = setup.status
+    if (url === '/api/activity/records/entries') data = [entry]
+    if (url === '/api/activity/records/entries/3') {
+      data = {
+        entries: [entry],
+        draws: [
+          { id: 8, prize: 'coins_small', amount: 3, quota: 0, pool_version: 2 },
+        ],
+        orders: [],
+      }
+    }
+    return { data: { success: true, data } }
+  })
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: /Shop coins/ }))
+  await user.click(await screen.findByRole('button', { name: 'Details' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Record details' })
+  expect(
+    await within(dialog).findByText('Change: -100 · Balance after: 400')
+  ).toBeInTheDocument()
+  expect(within(dialog).getByText('Pool version: 2')).toBeInTheDocument()
 })
 
 it('sends one request for a ten-draw and reveals every prize', async () => {

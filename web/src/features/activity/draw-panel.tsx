@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { Sparkles, Ticket, Volume2, VolumeX } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -26,13 +26,11 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
-import { handleServerError } from '@/lib/handle-server-error'
 import { cn } from '@/lib/utils'
 
+import { ActivityRecovery } from './activity-recovery'
 import {
   activityGet,
-  activityPost,
-  activityRequestKey,
   type ActivityStatus,
   type Draw,
   type Winners,
@@ -48,6 +46,7 @@ import {
 } from './prize-rarity'
 import { PrizeWheel, type WheelPhase } from './prize-wheel'
 import { ActivityRecords } from './records'
+import { useActivityAction } from './use-activity-action'
 import { haptic, useDrawSound } from './use-draw-sound'
 import { createWheelLanding } from './wheel-motion'
 import { WinnerTicker } from './winner-ticker'
@@ -390,16 +389,10 @@ export function DrawPanel(props: {
     }
   }
 
-  const mutation = useMutation({
-    mutationFn: async (count: number) => {
-      const request = activityRequestKey(account.user_id, 'draw')
-      const draws = await activityPost<Draw[]>('/draw', {
-        request_key: request.key,
-        count,
-      })
-      request.complete()
-      return draws
-    },
+  const action = useActivityAction<{ count: number }, Draw[]>({
+    userId: account.user_id,
+    operation: 'draw',
+    path: '/draw',
     onSuccess: async (draws) => {
       if (!mounted.current) return
       if (draws.length === 1) runSingle(draws[0])
@@ -407,7 +400,8 @@ export function DrawPanel(props: {
       void winners.refetch()
       await props.onSuccess()
     },
-    onError: (error) => {
+    onError: () => {
+      void props.onSuccess()
       if (!mounted.current) return
       stopSpin()
       clearTimers()
@@ -421,11 +415,11 @@ export function DrawPanel(props: {
           if (mounted.current) setPhase('idle')
         })
       }
-      handleServerError(error)
     },
   })
 
   const start = (count: number) => {
+    if (phase !== 'idle' || !action.run({ count })) return
     setResultOpen(false)
     setLastCount(count)
     setPlanned([])
@@ -437,7 +431,6 @@ export function DrawPanel(props: {
     // when the server answers.
     sound.tick()
     if (!prefersReducedMotion()) freeSpin()
-    mutation.mutate(count)
   }
 
   const drawsLeft = Math.max(0, rules.draw_limit - account.draw_count)
@@ -445,7 +438,9 @@ export function DrawPanel(props: {
   const drawPaused =
     !props.data.config.enabled || !props.data.config.draw_enabled
   let blocked = ''
-  if (drawPaused) {
+  if (action.pending || action.cooldown > 0) {
+    blocked = t('Resolve the previous operation before starting another.')
+  } else if (drawPaused) {
     blocked = t('Drawing is paused')
   } else if (eligibilityCheckedToday && !account.eligible) {
     blocked = t(
@@ -564,6 +559,12 @@ export function DrawPanel(props: {
           </div>
         </CardHeader>
         <CardContent className='space-y-3 sm:space-y-5'>
+          <ActivityRecovery
+            pending={!!action.pending && !busy}
+            cooldown={action.cooldown}
+            busy={busy}
+            onRetry={() => start(action.pending?.count ?? 1)}
+          />
           <div className='[@media(max-height:720px)]:hidden'>
             <WinnerTicker data={winners.data} />
           </div>
@@ -690,6 +691,11 @@ export function DrawPanel(props: {
               </dl>
 
               <div className='space-y-1.5'>
+                <p className='text-muted-foreground text-xs'>
+                  {t(
+                    'Daily attempts reset at Beijing midnight. Guarantee progress carries over; winning 1 or 10 balance resets it.'
+                  )}
+                </p>
                 <div className='flex items-center justify-between gap-2 text-sm'>
                   <span className='text-muted-foreground'>
                     {t('Guarantee progress')}

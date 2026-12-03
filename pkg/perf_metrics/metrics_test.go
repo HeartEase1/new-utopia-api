@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/perf_metrics_setting"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,6 +29,16 @@ func TestClassifyRelayOutcome(t *testing.T) {
 	}{
 		{"success", context.Background(), nil, OutcomeSuccess},
 		{"upstream bad request", context.Background(), types.InitOpenAIError("unknown", 400), OutcomeIgnored},
+		{"AI Studio invalid input with generic server type", context.Background(), types.WithOpenAIError(types.OpenAIError{Message: "AI Studio request parameters are invalid: Request has no system prompt or conversation content", Type: "server_error"}, 400), OutcomeIgnored},
+		{"unprocessable input with generic server code", context.Background(), types.WithOpenAIError(types.OpenAIError{Message: "模型服务未接受本次请求，请检查请求内容后重试（常见原因：参数取值不对、上下文过长、消息格式不对、图片无法读取）。", Code: "server_error"}, 422), OutcomeIgnored},
+		{"unsupported embeddings response", context.Background(), types.WithOpenAIError(types.OpenAIError{Message: "本站不提供向量化(embeddings)接口：所有模型均不支持 embedding，请改用 POST /v1/chat/completions", Type: "server_error"}, 404), OutcomeIgnored},
+		{"structured unsupported endpoint", context.Background(), types.InitOpenAIError("unsupported_endpoint", 404), OutcomeIgnored},
+		{"generic upstream not found remains failure", context.Background(), types.WithOpenAIError(types.OpenAIError{Message: "404 page not found", Type: "server_error"}, 404), OutcomeFailure},
+		{"unavailable upstream channel remains failure", context.Background(), types.WithOpenAIError(types.OpenAIError{Message: "No available channel for model gemini-3.1-flash-lite under group Gemini (distributor)", Code: "get_channel_failed"}, 503), OutcomeFailure},
+		{"credential error type overrides broad request code", context.Background(), types.WithOpenAIError(types.OpenAIError{Code: "invalid_request", Type: "authentication_error"}, 400), OutcomeFailure},
+		{"upstream model missing remains failure", context.Background(), types.InitOpenAIError("model_not_found", 404), OutcomeFailure},
+		{"generic local upstream status envelope", context.Background(), types.NewErrorWithStatusCode(errors.New("invalid input"), types.ErrorCodeBadResponseStatusCode, 422), OutcomeIgnored},
+		{"local channel configuration failure remains failure", context.Background(), types.NewErrorWithStatusCode(errors.New("invalid channel key"), types.ErrorCodeChannelInvalidKey, 400), OutcomeFailure},
 		{"upstream credentials returned as 400", context.Background(), types.InitOpenAIError("invalid_api_key", 400), OutcomeFailure},
 		{"wrapped credentials keep their cause", context.Background(), types.NewErrorWithStatusCode(types.InitOpenAIError("invalid_api_key", 400), types.ErrorCodeInvalidRequest, 400), OutcomeFailure},
 		{"upstream context limit returned as 500", context.Background(), types.InitOpenAIError("context_length_exceeded", 500), OutcomeIgnored},
@@ -61,6 +72,7 @@ func TestStreamOutcomeClassification(t *testing.T) {
 		{"completed", (*relaycommon.StreamStatus).MarkCompleted, relaycommon.StreamEndReasonEOF, OutcomeSuccess},
 		{"business rejection", func(s *relaycommon.StreamStatus) { s.MarkFailed("context_length_exceeded", "", 0) }, relaycommon.StreamEndReasonEOF, OutcomeIgnored},
 		{"service error", func(s *relaycommon.StreamStatus) { s.MarkFailed("server_error", "", 0) }, relaycommon.StreamEndReasonEOF, OutcomeFailure},
+		{"stream invalid input with generic server type", func(s *relaycommon.StreamStatus) { s.MarkFailed("", "server_error", 422) }, relaycommon.StreamEndReasonEOF, OutcomeIgnored},
 		{"error after completion", func(s *relaycommon.StreamStatus) { s.MarkCompleted(); s.MarkFailed("", "server_error", 0) }, relaycommon.StreamEndReasonEOF, OutcomeFailure},
 		{"output limit", func(s *relaycommon.StreamStatus) { s.MarkIncomplete("max_output_tokens") }, relaycommon.StreamEndReasonEOF, OutcomeSuccess},
 		{"content filter", func(s *relaycommon.StreamStatus) { s.MarkIncomplete("content_filter") }, relaycommon.StreamEndReasonEOF, OutcomeIgnored},
@@ -80,6 +92,29 @@ func TestStreamOutcomeClassification(t *testing.T) {
 			assert.Equal(t, tc.want, ClassifyRelayOutcome(context.Background(), &relaycommon.RelayInfo{StreamStatus: stream}, nil))
 		})
 	}
+}
+
+func TestRequestRejectionsDoNotChangeAvailabilityDenominator(t *testing.T) {
+	require.True(t, perf_metrics_setting.GetSetting().Enabled)
+	require.Nil(t, common.RDB)
+	hotBuckets.Clear()
+	t.Cleanup(func() { hotBuckets.Clear() })
+	info := &relaycommon.RelayInfo{OriginModelName: "test-model", UsingGroup: "test-group", StartTime: time.Now()}
+	RecordRelayResult(context.Background(), info, nil)
+	for _, apiErr := range []*types.NewAPIError{
+		types.InitOpenAIError("server_error", 400),
+		types.InitOpenAIError("server_error", 422),
+		types.WithOpenAIError(types.OpenAIError{Message: "本站不提供向量化(embeddings)接口：所有模型均不支持 embedding，请改用 POST /v1/chat/completions"}, 404),
+	} {
+		RecordRelayResult(context.Background(), info, apiErr)
+	}
+	stats := mergedHotBuckets()[bucketKey{model: "test-model", group: "test-group"}]
+	assert.EqualValues(t, 1, stats.requestCount, "rejected input must not increase the denominator")
+	assert.EqualValues(t, 1, stats.successCount, "rejected input must not become a success")
+	RecordRelayResult(context.Background(), info, types.InitOpenAIError("get_channel_failed", 503))
+	stats = mergedHotBuckets()[bucketKey{model: "test-model", group: "test-group"}]
+	assert.EqualValues(t, 2, stats.requestCount)
+	assert.EqualValues(t, 1, stats.successCount, "an upstream outage must still lower availability")
 }
 
 func TestClientCancellationDuringUpstreamRead(t *testing.T) {

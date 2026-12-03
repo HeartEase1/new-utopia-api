@@ -101,6 +101,35 @@ func TestWalletTransferMovesBalanceOnceAndRecordsRoundedFee(t *testing.T) {
 	assert.EqualValues(t, 1, transferCount)
 }
 
+func TestWalletTransferTenDisplayUnits(t *testing.T) {
+	for _, payer := range []string{WalletTransferFeePayerSender, WalletTransferFeePayerRecipient} {
+		for _, units := range []int64{9, 10, 11} {
+			t.Run(fmt.Sprintf("%s/%d", payer, units), func(t *testing.T) {
+				prepareWalletTransferTest(t)
+				sender, identity, login, payment := createWalletTransferTestAccount(t, "ten-sender", 50_000_000, true)
+				recipient, _, _, _ := createWalletTransferTestAccount(t, "ten-recipient", 0, false)
+				amount := units * 500_000
+				quote, err := CreateWalletTransferQuote(identity, recipient.Id, amount, payer, 2, 50_000_000, 100, "USD", "$")
+				require.NoError(t, err)
+				transfer, err := ConfirmWalletTransfer(identity, WalletTransferSubmit{
+					QuoteToken: quote.QuoteToken, LoginPassword: login, PaymentPassword: payment,
+				})
+				require.NoError(t, err)
+				fee := amount / 50
+				debit, received := amount, amount-fee
+				if payer == WalletTransferFeePayerSender {
+					debit, received = amount+fee, amount
+				}
+				assert.Equal(t, amount, transfer.TransferAmount)
+				assert.Equal(t, fee, transfer.Fee)
+				assert.EqualValues(t, 50_000_000-debit, getUserQuotaFromDB(t, sender.Id))
+				assert.EqualValues(t, received, getUserQuotaFromDB(t, recipient.Id))
+			})
+		}
+	}
+
+}
+
 func TestWalletTransferFeePayerAccounting(t *testing.T) {
 	for _, tc := range []struct {
 		name, payer          string
