@@ -21,6 +21,7 @@ type ActivityProduct struct {
 	LimitPerUser int    `json:"limit_per_user"`
 	ValidDays    int    `json:"valid_days"`
 	Active       bool   `json:"active"`
+	Priority     int    `json:"priority" gorm:"not null;default:0"`
 	Version      int64  `json:"version"`
 }
 
@@ -43,6 +44,9 @@ type ActivityOrder struct {
 }
 
 func SaveActivityProduct(product ActivityProduct) (ActivityProduct, error) {
+	if product.Priority < 0 || product.Priority > 1000000 {
+		return product, common.NewMessage("Invalid product settings")
+	}
 	if product.Name == "" || len(product.Name) > 200 || len(product.Description) > 10000 || len(product.Contact) > 2000 || len(product.Image) > 2048 || product.Price < 1 || product.Price > common.MaxWalletQuota || product.Stock < 0 || product.Stock > 1000000 || product.LimitPerUser < 1 || product.LimitPerUser > 1000000 || product.ValidDays < 1 || product.ValidDays > 3650 {
 		return product, common.NewMessage("Invalid product settings")
 	}
@@ -59,7 +63,7 @@ func SaveActivityProduct(product ActivityProduct) (ActivityProduct, error) {
 	}
 	version := product.Version
 	product.Version++
-	result := DB.Model(&ActivityProduct{}).Where("id = ? AND version = ?", product.ID, version).Select("name", "image", "description", "contact", "price", "stock", "limit_per_user", "valid_days", "active", "version").Updates(&product)
+	result := DB.Model(&ActivityProduct{}).Where("id = ? AND version = ?", product.ID, version).Select("name", "image", "description", "contact", "price", "stock", "limit_per_user", "valid_days", "active", "priority", "version").Updates(&product)
 	if result.Error != nil {
 		return product, result.Error
 	}
@@ -67,6 +71,16 @@ func SaveActivityProduct(product ActivityProduct) (ActivityProduct, error) {
 		return product, common.NewMessage("Product changed; reload before saving")
 	}
 	return product, nil
+}
+
+func ListActivityProducts(admin bool) ([]ActivityProduct, error) {
+	query := DB.Order("priority DESC").Order("id DESC").Limit(200)
+	if !admin {
+		query = query.Where("active = ?", true)
+	}
+	rows := []ActivityProduct{}
+	err := query.Find(&rows).Error
+	return rows, err
 }
 
 func RedeemActivityProduct(userID int, productID int64, expectedPrice int64, key string) (*ActivityOrder, error) {

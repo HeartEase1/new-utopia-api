@@ -218,12 +218,7 @@ func GetActivityRecords(c *gin.Context) {
 }
 
 func GetActivityProducts(c *gin.Context) {
-	query := model.DB.Order("id DESC").Limit(200)
-	if !c.GetBool("activity_admin") {
-		query = query.Where("active = ?", true)
-	}
-	rows := []model.ActivityProduct{}
-	err := query.Find(&rows).Error
+	rows, err := model.ListActivityProducts(c.GetBool("activity_admin"))
 	activityResponse(c, rows, err)
 }
 

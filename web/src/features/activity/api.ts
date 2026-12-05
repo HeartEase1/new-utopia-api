@@ -113,6 +113,7 @@ export type ActivityStatus = {
   rules: ActivityRules
 }
 export type Product = {
+  priority: number
   id: number
   name: string
   image: string

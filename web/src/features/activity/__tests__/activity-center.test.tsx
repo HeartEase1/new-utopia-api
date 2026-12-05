@@ -90,6 +90,7 @@ function fixture(
     ...overrides,
   }
   const product: Product = {
+    priority: 0,
     id: 7,
     name: 'Utopia display',
     description: 'Display item',
@@ -989,4 +990,80 @@ it('preserves a specific server reason even when its HTTP status is 503', async 
   }
   vi.spyOn(api, 'post').mockRejectedValue(error)
   await expect(activityPost('/draw', {})).rejects.toBe(error)
+})
+
+it('saves display priority directly in product management and disables invalid values', async () => {
+  fixture()
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+  const product = {
+    id: 7,
+    version: 1,
+    name: 'Utopia display',
+    image: '',
+    description: '',
+    contact: '',
+    price: 50,
+    stock: 1,
+    limit_per_user: 1,
+    valid_days: 30,
+    active: true,
+    priority: 0,
+  }
+  const get = vi.mocked(api.get).getMockImplementation()
+  if (!get) throw new Error('Missing API fixture')
+  vi.mocked(api.get).mockImplementation(async (url, config) => {
+    if (url === '/api/activity/admin/products') {
+      return { data: { success: true, data: [product] } }
+    }
+    return get(url, config)
+  })
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, data) => {
+    Object.assign(product, data, { version: 2 })
+    return { data: { success: true, data: product } }
+  })
+  const user = userEvent.setup()
+  await user.click(
+    await screen.findByRole('tab', { name: 'Manage activities' })
+  )
+  await user.click(await screen.findByRole('tab', { name: 'Products' }))
+  const input = await screen.findByRole('spinbutton', {
+    name: 'Display priority for Utopia display',
+  })
+  const row = screen.getByRole('row', { name: /Utopia display/ })
+  const save = within(row).getByRole('button', { name: 'Save' })
+  expect(save).toBeDisabled()
+  await user.clear(input)
+  await user.type(input, '-1')
+  expect(save).toBeDisabled()
+  await user.clear(input)
+  await user.type(input, '50')
+  await user.click(save)
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/activity/admin/products',
+      expect.objectContaining({
+        id: 7,
+        priority: 50,
+        version: 1,
+        price: 50,
+        stock: 1,
+      })
+    )
+  )
+  await waitFor(() =>
+    expect(
+      screen.getByRole('spinbutton', {
+        name: 'Display priority for Utopia display',
+      })
+    ).toHaveValue(50)
+  )
+  await user.click(
+    within(screen.getByRole('row', { name: /Utopia display/ })).getByRole(
+      'button',
+      { name: 'Edit' }
+    )
+  )
+  expect(
+    await screen.findByRole('spinbutton', { name: 'Display priority' })
+  ).toHaveValue(50)
 })

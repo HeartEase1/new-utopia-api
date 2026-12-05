@@ -484,6 +484,7 @@ func TestActivityReleasedSchemaUpgrade(t *testing.T) {
 	DB, LOG_DB = db, db
 	t.Cleanup(func() { DB, LOG_DB = oldDB, oldLogDB; sqlDB, _ := db.DB(); _ = sqlDB.Close() })
 	require.True(t, db.Migrator().HasTable("top_ups"), "initialize this database with the released image first")
+	require.NoError(t, db.Table("activity_products").Create(map[string]any{"id": 987654, "name": "Released product", "price": 17, "stock": 4, "active": true, "version": 3, "limit_per_user": 2, "valid_days": 30}).Error)
 	require.NoError(t, db.Table("top_ups").Where("trade_no = ?", "activity-upgrade-seed").Delete(nil).Error)
 	require.NoError(t, db.Table("top_ups").Create(map[string]any{"user_id": 987654, "trade_no": "activity-upgrade-seed", "money": 12.34, "amount": 123, "status": "success", "payment_provider": "alipay_f2f", "payment_method": "alipay", "complete_time": time.Now().Unix()}).Error)
 	require.NoError(t, db.Table("activity_accounts").Create(map[string]any{"user_id": 987654, "points": 123, "coins": 45, "eligible": true, "eligibility_date": "2026-12-03"}).Error)
@@ -493,6 +494,13 @@ func TestActivityReleasedSchemaUpgrade(t *testing.T) {
 		require.NoError(t, migrateLOGDB())
 	}
 	var order TopUp
+	var upgradedProduct ActivityProduct
+	require.NoError(t, db.First(&upgradedProduct, 987654).Error)
+	assert.Zero(t, upgradedProduct.Priority)
+	assert.EqualValues(t, 17, upgradedProduct.Price)
+	assert.EqualValues(t, 4, upgradedProduct.Stock)
+	assert.EqualValues(t, 3, upgradedProduct.Version)
+	assert.True(t, upgradedProduct.Active)
 	var upgradedAccount ActivityAccount
 	require.NoError(t, db.First(&upgradedAccount, 987654).Error)
 	assert.EqualValues(t, 123, upgradedAccount.Points)
@@ -620,5 +628,49 @@ func TestActivityDailyProductionVolume(t *testing.T) {
 	require.Len(t, accounts, 100)
 	for _, account := range accounts {
 		assert.EqualValues(t, 1200, account.Coins)
+	}
+}
+
+func TestActivityProductPriority(t *testing.T) {
+	activityFixture(t)
+	first, err := SaveActivityProduct(ActivityProduct{Name: "First", Price: 20, Stock: 4, LimitPerUser: 1, ValidDays: 30, Active: true})
+	require.NoError(t, err)
+	second, err := SaveActivityProduct(ActivityProduct{Name: "Second", Price: 30, Stock: 3, LimitPerUser: 1, ValidDays: 30, Active: true})
+	require.NoError(t, err)
+	hidden, err := SaveActivityProduct(ActivityProduct{Name: "Hidden", Price: 40, Stock: 2, LimitPerUser: 1, ValidDays: 30, Priority: 100})
+	require.NoError(t, err)
+	rows, err := ListActivityProducts(false)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	assert.Equal(t, []int64{second.ID, first.ID}, []int64{rows[0].ID, rows[1].ID})
+	stale := first
+	first.Priority = 50
+	first, err = SaveActivityProduct(first)
+	require.NoError(t, err)
+	rows, err = ListActivityProducts(false)
+	require.NoError(t, err)
+	assert.Equal(t, first.ID, rows[0].ID)
+	rows, err = ListActivityProducts(true)
+	require.NoError(t, err)
+	require.Len(t, rows, 3)
+	assert.Equal(t, []int64{hidden.ID, first.ID, second.ID}, []int64{rows[0].ID, rows[1].ID, rows[2].ID})
+	stale.Priority = 500
+	_, err = SaveActivityProduct(stale)
+	require.ErrorContains(t, err, "Product changed")
+	first.Priority = 0
+	first, err = SaveActivityProduct(first)
+	require.NoError(t, err)
+	rows, err = ListActivityProducts(false)
+	require.NoError(t, err)
+	assert.Equal(t, second.ID, rows[0].ID)
+	var saved ActivityProduct
+	require.NoError(t, DB.First(&saved, first.ID).Error)
+	assert.Zero(t, saved.Priority)
+	assert.EqualValues(t, 20, saved.Price)
+	assert.EqualValues(t, 4, saved.Stock)
+	for _, priority := range []int{-1, 1000001} {
+		first.Priority = priority
+		_, err = SaveActivityProduct(first)
+		require.ErrorContains(t, err, "Invalid product settings")
 	}
 }

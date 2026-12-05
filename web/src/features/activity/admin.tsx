@@ -54,6 +54,7 @@ import { orderLabels, prizeLabels } from './labels'
 import { ActivityRecords } from './records'
 
 const productSchema = z.object({
+  priority: z.number().int().min(0).max(1000000),
   id: z.number(),
   version: z.number(),
   name: z.string().min(1).max(200),
@@ -67,6 +68,7 @@ const productSchema = z.object({
   active: z.boolean(),
 })
 const blankProduct: Product = {
+  priority: 0,
   id: 0,
   version: 0,
   name: '',
@@ -435,6 +437,11 @@ function ProductManager(props: { onSuccess: () => Promise<unknown> }) {
         </Button>
       </CardHeader>
       <CardContent>
+        <p className='text-muted-foreground mb-3 text-xs'>
+          {t(
+            'Higher priority appears first. Equal priorities show newer products first. Use 0–1000000.'
+          )}
+        </p>
         {query.isError && (
           <ErrorState
             description={getServerErrorMessage(query.error)}
@@ -452,6 +459,17 @@ function ProductManager(props: { onSuccess: () => Promise<unknown> }) {
               cell: (row) => formatNumber(row.price, locale),
             },
             { id: 'stock', header: t('Stock'), cell: (row) => row.stock },
+            {
+              id: 'priority',
+              header: t('Display priority'),
+              cell: (row) => (
+                <ProductPriority
+                  key={`${row.id}-${row.version}`}
+                  product={row}
+                  onSuccess={props.onSuccess}
+                />
+              ),
+            },
             {
               id: 'status',
               header: t('Status'),
@@ -484,6 +502,66 @@ function ProductManager(props: { onSuccess: () => Promise<unknown> }) {
   )
 }
 
+function ProductPriority(props: {
+  product: Product
+  onSuccess: () => Promise<unknown>
+}) {
+  const { t } = useTranslation()
+  const form = useForm<{ priority: number }>({
+    resolver: zodResolver(productSchema.pick({ priority: true })),
+    defaultValues: { priority: props.product.priority ?? 0 },
+    mode: 'onChange',
+  })
+  const priority = form.watch('priority')
+  const mutation = useMutation({
+    mutationFn: (values: { priority: number }) =>
+      activityPost('/admin/products', { ...props.product, ...values }),
+    onSuccess: props.onSuccess,
+  })
+  return (
+    <form
+      className='flex items-center gap-2'
+      onSubmit={form.handleSubmit((values) => {
+        if (
+          !mutation.isPending &&
+          values.priority !== (props.product.priority ?? 0)
+        ) {
+          mutation.mutate(values)
+        }
+      })}
+    >
+      <Input
+        type='number'
+        min={0}
+        max={1000000}
+        step={1}
+        className='w-28'
+        aria-label={t('Display priority for {{name}}', {
+          name: props.product.name,
+        })}
+        title={t(
+          'Higher priority appears first. Equal priorities show newer products first. Use 0–1000000.'
+        )}
+        aria-invalid={!!form.formState.errors.priority}
+        disabled={mutation.isPending}
+        {...form.register('priority', { valueAsNumber: true })}
+      />
+      <Button
+        type='submit'
+        size='sm'
+        variant='outline'
+        disabled={
+          !form.formState.isValid ||
+          mutation.isPending ||
+          priority === (props.product.priority ?? 0)
+        }
+      >
+        {t('Save')}
+      </Button>
+    </form>
+  )
+}
+
 function ProductEditor(props: {
   product: Product
   onClose: () => void
@@ -492,7 +570,7 @@ function ProductEditor(props: {
   const { t } = useTranslation()
   const form = useForm<Product>({
     resolver: zodResolver(productSchema),
-    defaultValues: props.product,
+    defaultValues: { ...props.product, priority: props.product.priority ?? 0 },
   })
   const mutation = useMutation({
     mutationFn: (product: Product) => activityPost('/admin/products', product),
@@ -538,6 +616,7 @@ function ProductEditor(props: {
               { key: 'stock', label: 'Stock' },
               { key: 'limit_per_user', label: 'Limit per person' },
               { key: 'valid_days', label: 'Redemption validity (days)' },
+              { key: 'priority', label: 'Display priority' },
             ] as const
           ).map((field) => (
             <div key={field.key} className='space-y-1'>
@@ -551,6 +630,11 @@ function ProductEditor(props: {
             </div>
           ))}
         </div>
+        <p className='text-muted-foreground text-xs'>
+          {t(
+            'Higher priority appears first. Equal priorities show newer products first. Use 0–1000000.'
+          )}
+        </p>
         <Label className='flex items-center gap-2'>
           <Switch
             checked={form.watch('active')}
