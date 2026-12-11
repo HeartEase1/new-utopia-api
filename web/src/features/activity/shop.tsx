@@ -149,6 +149,7 @@ export function ActivityShop(props: {
                 <Button
                   className='w-full'
                   disabled={
+                    !props.data.group_allowed ||
                     action.isPending ||
                     !!action.pending ||
                     action.cooldown > 0 ||
@@ -172,7 +173,8 @@ export function ActivityShop(props: {
           {t('Redemptions are paused')}
         </p>
       ) : null}
-      {props.data.config.enabled &&
+      {props.data.group_allowed &&
+      props.data.config.enabled &&
       props.data.config.shop_enabled &&
       eligibilityCheckedToday &&
       !props.data.account.eligible ? (
@@ -218,7 +220,9 @@ export function ActivityShop(props: {
         }
         confirmText={t('Redeem product')}
         isLoading={action.isPending}
-        disabled={action.cooldown > 0 || !!action.pending}
+        disabled={
+          !props.data.group_allowed || action.cooldown > 0 || !!action.pending
+        }
         handleConfirm={() => {
           if (selected) {
             action.run({

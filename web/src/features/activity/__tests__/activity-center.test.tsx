@@ -203,20 +203,26 @@ it('keeps points and shop coins independent and opens their history', async () =
   ).not.toBeInTheDocument()
 })
 
-it('opens history and hides participation for other account groups', async () => {
+it('lets other groups browse activities with participation actions disabled', async () => {
   fixture({ group_allowed: false })
+  const user = userEvent.setup()
   expect(
     await screen.findByText(
       'Only users in the default account group can participate in activities'
     )
   ).toBeVisible()
-  expect(screen.getByRole('tab', { name: 'Reward history' })).toHaveAttribute(
-    'aria-selected',
-    'true'
-  )
-  for (const name of ['Check-in', 'Lucky draw', 'Coin shop']) {
-    expect(screen.queryByRole('tab', { name })).not.toBeInTheDocument()
-  }
+  expect(
+    screen.getByRole('button', { name: 'Claim daily points' })
+  ).toBeDisabled()
+  await user.click(screen.getByRole('tab', { name: 'Lucky draw' }))
+  expect(screen.getByRole('button', { name: /Single draw/ })).toBeDisabled()
+  expect(screen.getByRole('button', { name: /Ten-draw/ })).toBeDisabled()
+  await user.click(screen.getByRole('tab', { name: 'Coin shop' }))
+  expect(
+    await screen.findByRole('button', { name: 'Redeem product' })
+  ).toBeDisabled()
+  await user.click(screen.getByRole('tab', { name: 'Reward history' }))
+  expect(screen.getByRole('combobox', { name: 'Asset' })).toBeVisible()
 })
 
 it('shows the days already claimed in the running cycle', async () => {

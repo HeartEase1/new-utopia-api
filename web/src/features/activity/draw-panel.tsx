@@ -440,6 +440,10 @@ export function DrawPanel(props: {
   let blocked = ''
   if (action.pending || action.cooldown > 0) {
     blocked = t('Resolve the previous operation before starting another.')
+  } else if (!props.data.group_allowed) {
+    blocked = t(
+      'Only users in the default account group can participate in activities'
+    )
   } else if (drawPaused) {
     blocked = t('Drawing is paused')
   } else if (eligibilityCheckedToday && !account.eligible) {

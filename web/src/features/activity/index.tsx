@@ -52,7 +52,7 @@ export function ActivityCenter() {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const user = useAuthStore((s) => s.auth.user)
   const queryClient = useQueryClient()
-  const [selectedTab, setTab] = useState('checkin')
+  const [tab, setTab] = useState('checkin')
   const [asset, setAsset] = useState('points')
   const query = useQuery({
     queryKey: ['activity', 'status', user?.id],
@@ -71,8 +71,6 @@ export function ActivityCenter() {
     )
   }
   const data = query.data
-  const tab =
-    data.group_allowed || selectedTab === 'admin' ? selectedTab : 'records'
   const eligibilityCNY = formatNumber(
     data.rules.eligibility_cents / 100,
     locale
@@ -179,13 +177,9 @@ export function ActivityCenter() {
           )}
           <Tabs value={tab} onValueChange={(value) => setTab(String(value))}>
             <TabsList className='h-auto max-w-full flex-wrap'>
-              {data.group_allowed && (
-                <>
-                  <TabsTrigger value='checkin'>{t('Check-in')}</TabsTrigger>
-                  <TabsTrigger value='draw'>{t('Lucky draw')}</TabsTrigger>
-                  <TabsTrigger value='shop'>{t('Coin shop')}</TabsTrigger>
-                </>
-              )}
+              <TabsTrigger value='checkin'>{t('Check-in')}</TabsTrigger>
+              <TabsTrigger value='draw'>{t('Lucky draw')}</TabsTrigger>
+              <TabsTrigger value='shop'>{t('Coin shop')}</TabsTrigger>
               <TabsTrigger value='records'>{t('Reward history')}</TabsTrigger>
               {(user?.role ?? 0) >= 10 && (
                 <TabsTrigger value='admin'>
@@ -307,7 +301,7 @@ function Checkin(props: {
               )
             })}
           </div>
-          {turnstile && !checked && (
+          {props.data.group_allowed && turnstile && !checked && (
             <Turnstile
               key={widget}
               siteKey={status?.turnstile_site_key ?? ''}
@@ -317,6 +311,7 @@ function Checkin(props: {
           )}
           <Button
             disabled={
+              !props.data.group_allowed ||
               !props.data.config.enabled ||
               props.data.config.checkin_paused ||
               checked ||
