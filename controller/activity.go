@@ -44,6 +44,11 @@ func GetActivity(c *gin.Context) {
 		return
 	}
 	account := model.ActivityAccount{UserID: c.GetInt("id")}
+	var user model.User
+	if err = model.DB.Select("group").First(&user, account.UserID).Error; err != nil {
+		activityResponse(c, nil, err)
+		return
+	}
 	err = model.DB.First(&account, account.UserID).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		err = nil
@@ -68,6 +73,7 @@ func GetActivity(c *gin.Context) {
 		claimedDays = 0
 	}
 	activityResponse(c, gin.H{
+		"group_allowed":    user.Group == model.ActivityParticipantGroup,
 		"account":          account,
 		"config":           config,
 		"prizes":           pool,
@@ -112,6 +118,16 @@ func GetActivityDetail(c *gin.Context) {
 func ActivityDailySummary(c *gin.Context) {
 	result, err := model.GetActivityDailySummary()
 	activityResponse(c, result, err)
+}
+
+func GetActivityUserHoldings(c *gin.Context) {
+	userID, err := strconv.Atoi(c.Query("user_id"))
+	if err != nil || userID <= 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	result, err := model.GetActivityUserHoldings(userID)
+	activityResponse(c, result, activityRecordError(err, "User does not exist"))
 }
 
 func GetActivityResult(c *gin.Context) {

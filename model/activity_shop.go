@@ -123,7 +123,7 @@ func RedeemActivityProduct(userID int, productID int64, expectedPrice int64, key
 			return err
 		}
 		if !eligible {
-			return common.NewMessage("Recharge at least CNY 10 in the last 7 days to participate")
+			return common.NewMessage(ActivityEligibilityMessage)
 		}
 		var product ActivityProduct
 		if err = lockForUpdate(tx).First(&product, productID).Error; err != nil {

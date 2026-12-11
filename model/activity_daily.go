@@ -206,10 +206,15 @@ func SettleActivityDay(config ActivityConfig, start time.Time) error {
 			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 				return err
 			}
-			coins := max(quota, 0) / config.QuotaPerBalance
-			delta := coins - usage.Coins
+			// Reconcile only newly settled units. A retry after a group change
+			// must not award units skipped earlier or claw back an unrelated day.
+			delta := max(quota, 0)/config.QuotaPerBalance - max(usage.Quota, 0)/config.QuotaPerBalance
+			delta = max(delta, -usage.Coins)
+			if !account.participantGroup {
+				delta = min(delta, 0)
+			}
 			usage.BaseQuota = base[userID]
-			usage.UserID, usage.Date, usage.Quota, usage.Coins, usage.UpdatedAt = userID, date, quota, coins, time.Now().Unix()
+			usage.UserID, usage.Date, usage.Quota, usage.Coins, usage.UpdatedAt = userID, date, quota, usage.Coins+delta, time.Now().Unix()
 			if err = tx.Save(&usage).Error; err != nil {
 				return err
 			}

@@ -472,6 +472,7 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 		{pattern: "/api/activity/records/:kind/:id", path: "/api/activity/records/draws/1"},
 		{pattern: "/api/activity/result/:kind", path: "/api/activity/result/draw"},
 		{pattern: "/api/activity/admin/daily-summary", path: "/api/activity/admin/daily-summary", admin: true},
+		{pattern: "/api/activity/admin/user-holdings", path: "/api/activity/admin/user-holdings", admin: true},
 		{pattern: "/api/activity/admin/records/:kind/:id", path: "/api/activity/admin/records/draws/1", admin: true},
 	} {
 		t.Run(route.pattern, func(t *testing.T) {

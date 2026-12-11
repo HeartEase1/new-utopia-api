@@ -143,6 +143,7 @@ func TestAccessTokenRouteRulesCoverEveryDashboardRoute(t *testing.T) {
 		"POST /api/activity/redeem",
 		"GET /api/activity/admin/summary",
 		"GET /api/activity/admin/daily-summary",
+		"GET /api/activity/admin/user-holdings",
 		"GET /api/activity/admin/products",
 		"GET /api/activity/admin/records/:kind",
 		"GET /api/activity/admin/records/:kind/:id",

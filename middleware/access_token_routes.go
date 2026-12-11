@@ -147,6 +147,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/activity/redeem":                 accessTokenSessionRule,
 	"GET /api/activity/admin/summary":           accessTokenSessionRule,
 	"GET /api/activity/admin/daily-summary":     accessTokenSessionRule,
+	"GET /api/activity/admin/user-holdings":     accessTokenSessionRule,
 	"GET /api/activity/admin/products":          accessTokenSessionRule,
 	"GET /api/activity/admin/records/:kind":     accessTokenSessionRule,
 	"GET /api/activity/admin/records/:kind/:id": accessTokenSessionRule,

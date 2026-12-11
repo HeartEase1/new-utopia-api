@@ -52,7 +52,7 @@ export function ActivityCenter() {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const user = useAuthStore((s) => s.auth.user)
   const queryClient = useQueryClient()
-  const [tab, setTab] = useState('checkin')
+  const [selectedTab, setTab] = useState('checkin')
   const [asset, setAsset] = useState('points')
   const query = useQuery({
     queryKey: ['activity', 'status', user?.id],
@@ -71,6 +71,8 @@ export function ActivityCenter() {
     )
   }
   const data = query.data
+  const tab =
+    data.group_allowed || selectedTab === 'admin' ? selectedTab : 'records'
   const eligibilityCNY = formatNumber(
     data.rules.eligibility_cents / 100,
     locale
@@ -121,53 +123,69 @@ export function ActivityCenter() {
               'Points are for draws; shop coins are for products. Balance prizes go to your API wallet.'
             )}
           </p>
-          <div className='flex flex-wrap items-center gap-2'>
-            {!data.config.enabled && (
-              <Badge variant='secondary'>{t('Activity is paused')}</Badge>
-            )}
-            {data.config.enabled &&
-              data.account.eligibility_date === data.date &&
-              data.account.eligible && (
-                <Badge>{t('Eligible for draws and redemptions today')}</Badge>
-              )}
-            {data.config.enabled &&
-              data.account.eligibility_date === data.date &&
-              !data.account.eligible && (
-                <p className='text-muted-foreground text-sm'>
-                  {t(
-                    'Recharge CNY {{amount}} in the last 7 days to unlock draws and redemptions',
-                    { amount: eligibilityCNY }
-                  )}
-                </p>
-              )}
-            <p className='text-muted-foreground hidden text-sm sm:block'>
-              {t('Every CNY 1 recharged earns {{count}} points', {
-                count: data.rules.points_per_cny,
-              })}
-            </p>
-          </div>
-          <p className='text-muted-foreground text-xs'>
-            {data.account.eligibility_date === data.date &&
-            data.account.eligibility_cents != null
-              ? t(
-                  'Last eligibility check: CNY {{paid}} / {{required}} paid in 7 days. Once qualified, access lasts until Beijing midnight.',
-                  {
-                    paid: formatNumber(
-                      data.account.eligibility_cents / 100,
-                      locale
-                    ),
-                    required: eligibilityCNY,
-                  }
-                )
-              : t(
-                  'Eligibility is checked on your first draw or redemption. Qualified access lasts until Beijing midnight; new payments refresh a failed check.'
+          {data.group_allowed ? (
+            <>
+              <div className='flex flex-wrap items-center gap-2'>
+                {!data.config.enabled && (
+                  <Badge variant='secondary'>{t('Activity is paused')}</Badge>
                 )}
-          </p>
+                {data.config.enabled &&
+                  data.account.eligibility_date === data.date &&
+                  data.account.eligible && (
+                    <Badge>
+                      {t('Eligible for draws and redemptions today')}
+                    </Badge>
+                  )}
+                {data.config.enabled &&
+                  data.account.eligibility_date === data.date &&
+                  !data.account.eligible && (
+                    <p className='text-muted-foreground text-sm'>
+                      {t(
+                        'Add CNY {{amount}} in eligible wallet funding in the last 7 days to unlock draws and redemptions',
+                        { amount: eligibilityCNY }
+                      )}
+                    </p>
+                  )}
+                <p className='text-muted-foreground hidden text-sm sm:block'>
+                  {t('Every CNY 1 recharged earns {{count}} points', {
+                    count: data.rules.points_per_cny,
+                  })}
+                </p>
+              </div>
+              <p className='text-muted-foreground text-xs'>
+                {data.account.eligibility_date === data.date &&
+                data.account.eligibility_cents != null
+                  ? t(
+                      'Last eligibility check: CNY {{paid}} / {{required}} in eligible funding. Once qualified, access lasts until Beijing midnight.',
+                      {
+                        paid: formatNumber(
+                          data.account.eligibility_cents / 100,
+                          locale
+                        ),
+                        required: eligibilityCNY,
+                      }
+                    )
+                  : t(
+                      'Eligibility is checked on your first draw or redemption. Qualified access lasts until Beijing midnight. New eligible funding refreshes a failed check.'
+                    )}
+              </p>
+            </>
+          ) : (
+            <p className='text-muted-foreground text-sm'>
+              {t(
+                'Only users in the default account group can participate in activities'
+              )}
+            </p>
+          )}
           <Tabs value={tab} onValueChange={(value) => setTab(String(value))}>
             <TabsList className='h-auto max-w-full flex-wrap'>
-              <TabsTrigger value='checkin'>{t('Check-in')}</TabsTrigger>
-              <TabsTrigger value='draw'>{t('Lucky draw')}</TabsTrigger>
-              <TabsTrigger value='shop'>{t('Coin shop')}</TabsTrigger>
+              {data.group_allowed && (
+                <>
+                  <TabsTrigger value='checkin'>{t('Check-in')}</TabsTrigger>
+                  <TabsTrigger value='draw'>{t('Lucky draw')}</TabsTrigger>
+                  <TabsTrigger value='shop'>{t('Coin shop')}</TabsTrigger>
+                </>
+              )}
               <TabsTrigger value='records'>{t('Reward history')}</TabsTrigger>
               {(user?.role ?? 0) >= 10 && (
                 <TabsTrigger value='admin'>

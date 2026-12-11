@@ -16,12 +16,20 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
+import { Search } from 'lucide-react'
+import { useState } from 'react'
+import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
+import { z } from 'zod'
 
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { getServerErrorMessage } from '@/lib/server-error-message'
@@ -36,6 +44,122 @@ type DailySummary = {
   coins: number
   pending_orders: number
   draws: { guaranteed: boolean; count: number; quota: number }[]
+  holdings: Holdings
+}
+
+type Holdings = { points: number; coins: number }
+type UserHoldings = Holdings & { user_id: number; username: string }
+
+const userHoldingsSchema = z.object({
+  userId: z
+    .string()
+    .trim()
+    .regex(/^[1-9]\d*$/)
+    .refine((value) => Number.isSafeInteger(Number(value))),
+})
+
+function HoldingsValues(props: { data: Holdings; locale: string | undefined }) {
+  const { t } = useTranslation()
+  return (
+    <dl className='grid grid-cols-2 gap-3'>
+      <div className='min-w-0'>
+        <dt className='text-muted-foreground text-sm'>{t('Points')}</dt>
+        <dd className='text-xl font-semibold break-words'>
+          {formatNumber(props.data.points, props.locale)}
+        </dd>
+      </div>
+      <div className='min-w-0'>
+        <dt className='text-muted-foreground text-sm'>{t('Shop coins')}</dt>
+        <dd className='text-xl font-semibold break-words'>
+          {formatNumber(props.data.coins, props.locale)}
+        </dd>
+      </div>
+    </dl>
+  )
+}
+
+export function ActivityUserHoldings() {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const adminId = useAuthStore((s) => s.auth.user?.id)
+  const [target, setTarget] = useState('')
+  const form = useForm<z.infer<typeof userHoldingsSchema>>({
+    resolver: zodResolver(userHoldingsSchema),
+    defaultValues: { userId: '' },
+  })
+  const query = useQuery({
+    queryKey: ['activity', 'admin', 'user-holdings', adminId, target],
+    queryFn: () =>
+      activityGet<UserHoldings>('/admin/user-holdings', { user_id: target }),
+    enabled: !!target,
+    retry: false,
+    refetchOnWindowFocus: false,
+    meta: { errorToast: false },
+  })
+  const invalid = !!form.formState.errors.userId
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{t('User activity balances')}</CardTitle>
+      </CardHeader>
+      <CardContent className='space-y-4'>
+        <form
+          className='space-y-2'
+          onSubmit={form.handleSubmit(({ userId }) => {
+            if (userId === target) {
+              void query.refetch()
+            } else {
+              setTarget(userId)
+            }
+          })}
+        >
+          <Label htmlFor='activity-holdings-user'>{t('User ID')}</Label>
+          <div className='flex flex-wrap items-center gap-2'>
+            <Input
+              id='activity-holdings-user'
+              className='w-full sm:w-52'
+              inputMode='numeric'
+              maxLength={16}
+              aria-invalid={invalid}
+              aria-describedby={invalid ? 'activity-holdings-error' : undefined}
+              {...form.register('userId')}
+            />
+            <Button type='submit' disabled={query.isFetching}>
+              <Search aria-hidden='true' />
+              {t('Search')}
+            </Button>
+          </div>
+          {invalid && (
+            <p
+              id='activity-holdings-error'
+              role='alert'
+              className='text-destructive text-sm'
+            >
+              {t('Invalid parameters')}
+            </p>
+          )}
+        </form>
+        {query.isFetching && (
+          <LoadingState size='sm' inline message={t('Loading...')} />
+        )}
+        {!query.isFetching && query.isError && (
+          <ErrorState
+            className='min-h-0'
+            description={getServerErrorMessage(query.error)}
+            onRetry={() => void query.refetch()}
+          />
+        )}
+        {!query.isFetching && !query.isError && query.data && (
+          <div className='space-y-2'>
+            <p className='text-sm font-medium break-words'>
+              {query.data.username} · #{query.data.user_id}
+            </p>
+            <HoldingsValues data={query.data} locale={locale} />
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
 }
 
 export function ActivityDailySummary(props: { config: ActivityConfig }) {
@@ -122,6 +246,20 @@ export function ActivityDailySummary(props: { config: ActivityConfig }) {
                 'Issuance totals exclude returned redemption coins. Cached for one minute; warnings do not pause activities.'
               )}
             </p>
+            {data.holdings && (
+              <section
+                className='space-y-2 border-t pt-3'
+                aria-labelledby='activity-sitewide-holdings'
+              >
+                <h3
+                  id='activity-sitewide-holdings'
+                  className='text-sm font-medium'
+                >
+                  {t('Sitewide activity balances')}
+                </h3>
+                <HoldingsValues data={data.holdings} locale={locale} />
+              </section>
+            )}
           </>
         )}
       </CardContent>

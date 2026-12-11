@@ -38,7 +38,10 @@ const (
 	ActivityPityAfter       = 50
 	ActivityPointsPerCNY    = 10
 	// The same threshold the participation check uses, in CNY cents.
-	ActivityEligibilityCents = 1000
+	ActivityEligibilityCents   = 1000
+	ActivityParticipantGroup   = "default"
+	ActivityGroupMessage       = "Only users in the default account group can participate in activities"
+	ActivityEligibilityMessage = "Add at least CNY 10 in eligible wallet funding in the last 7 days to participate"
 )
 
 // Monetary and reward values use integers. Configuration freezes the number of
@@ -60,6 +63,8 @@ type ActivityConfig struct {
 }
 
 type ActivityAccount struct {
+	// Read from the locked user row for this transaction, never from a daily eligibility cache.
+	participantGroup bool
 	CheckinReward    int64  `json:"checkin_reward" gorm:"-"`
 	UserID           int    `json:"user_id" gorm:"primaryKey"`
 	Points           int64  `json:"points"`
@@ -222,7 +227,7 @@ func SaveActivityConfig(config ActivityConfig) (ActivityConfig, error) {
 func activityAccount(tx *gorm.DB, userID int) (*ActivityAccount, error) {
 	// Lock order is user -> account for draws and online top-ups alike.
 	var user User
-	if err := lockForUpdate(tx.Unscoped()).Select("id").First(&user, userID).Error; err != nil {
+	if err := lockForUpdate(tx.Unscoped()).Select("id", "group", "deleted_at").First(&user, userID).Error; err != nil {
 		return nil, err
 	}
 	account := ActivityAccount{UserID: userID}
@@ -232,6 +237,7 @@ func activityAccount(tx *gorm.DB, userID int) (*ActivityAccount, error) {
 	if err := lockForUpdate(tx).First(&account, userID).Error; err != nil {
 		return nil, err
 	}
+	account.participantGroup = user.Group == ActivityParticipantGroup && !user.DeletedAt.Valid
 	return &account, nil
 }
 
@@ -273,6 +279,9 @@ func ActivityCheckin(userID int, now time.Time) (*ActivityAccount, error) {
 		if err != nil {
 			return err
 		}
+		if !account.participantGroup {
+			return common.NewMessage(ActivityGroupMessage)
+		}
 		date := now.In(activityZone).Format("2006-01-02")
 		var legacy int64
 		if err = tx.Model(&Checkin{}).Where("user_id = ? AND checkin_date = ?", userID, date).Count(&legacy).Error; err != nil {
@@ -305,14 +314,23 @@ func ActivityCheckin(userID int, now time.Time) (*ActivityAccount, error) {
 }
 
 func activityEligibility(tx *gorm.DB, account *ActivityAccount, now time.Time) (bool, error) {
+	if !account.participantGroup {
+		return false, common.NewMessage(ActivityGroupMessage)
+	}
 	date := now.In(activityZone).Format("2006-01-02")
 	if account.EligibilityDate == date {
 		return account.Eligible, nil
 	}
-	var cents int64
-	if err := tx.Model(&ActivityPayment{}).Select("COALESCE(SUM(paid_cents - refunded_cents), 0)").Where("user_id = ? AND completed_at >= ? AND completed_at <= ?", account.UserID, now.Add(-7*24*time.Hour).Unix(), now.Unix()).Scan(&cents).Error; err != nil {
+	start, end := now.Add(-7*24*time.Hour).Unix(), now.Unix()
+	var paid, credits int64
+	if err := tx.Model(&ActivityPayment{}).Select("COALESCE(SUM(paid_cents - refunded_cents), 0)").Where("user_id = ? AND completed_at BETWEEN ? AND ?", account.UserID, start, end).Scan(&paid).Error; err != nil {
 		return false, err
 	}
+	if err := tx.Model(&ActivityWalletCredit{}).Select("COALESCE(SUM(cents), 0)").Where("user_id = ? AND completed_at BETWEEN ? AND ?", account.UserID, start, end).Scan(&credits).Error; err != nil {
+		return false, err
+	}
+	cents := min(paid, int64(common.MaxWalletQuota)) + min(credits, int64(common.MaxWalletQuota))
+	cents = min(cents, int64(common.MaxWalletQuota))
 	account.EligibilityDate, account.Eligible = date, cents >= ActivityEligibilityCents
 	account.EligibilityCents = &cents
 	return account.Eligible, tx.Save(account).Error
@@ -344,7 +362,7 @@ func CheckActivityEligibility(userID int) error {
 		return err
 	}
 	if !eligible {
-		return common.NewMessage("Recharge at least CNY 10 in the last 7 days to participate")
+		return common.NewMessage(ActivityEligibilityMessage)
 	}
 	if common.RedisEnabled {
 		midnight := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, activityZone)
@@ -430,7 +448,7 @@ func ActivityDraws(userID int, key string, count int) ([]ActivityDraw, error) {
 			return err
 		}
 		if !eligible {
-			return common.NewMessage("Recharge at least CNY 10 in the last 7 days to participate")
+			return common.NewMessage(ActivityEligibilityMessage)
 		}
 		date := now.In(activityZone).Format("2006-01-02")
 		if account.DrawDate != date {

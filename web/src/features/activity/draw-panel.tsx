@@ -444,7 +444,7 @@ export function DrawPanel(props: {
     blocked = t('Drawing is paused')
   } else if (eligibilityCheckedToday && !account.eligible) {
     blocked = t(
-      'Recharge CNY {{amount}} in the last 7 days to unlock draws and redemptions',
+      'Add CNY {{amount}} in eligible wallet funding in the last 7 days to unlock draws and redemptions',
       { amount: formatNumber(rules.eligibility_cents / 100, locale) }
     )
   } else if (account.points < rules.draw_cost) {

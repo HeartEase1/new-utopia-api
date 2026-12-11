@@ -104,6 +104,7 @@ export type Prize = {
   weight: number
 }
 export type ActivityStatus = {
+  group_allowed: boolean
   account: ActivityAccount
   config: ActivityConfig
   prizes: Prize[]

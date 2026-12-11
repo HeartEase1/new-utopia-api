@@ -20,7 +20,8 @@ import (
 func activityFixture(t *testing.T) (User, ActivityConfig) {
 	t.Helper()
 	activitySummaryCache = ActivityDailySummary{}
-	tables := []any{&ActivityConfig{}, &ActivityAccount{}, &ActivityEntry{}, &ActivityDraw{}, &ActivityPayment{}, &ActivityProduct{}, &ActivityOrder{}, &ActivityDailyUsage{}, &ActivityDailyRun{}, &Checkin{}, &Midjourney{}}
+	activityHoldingsCache.updatedAt = time.Time{}
+	tables := []any{&ActivityConfig{}, &ActivityAccount{}, &ActivityEntry{}, &ActivityDraw{}, &ActivityPayment{}, &ActivityWalletCredit{}, &ActivityProduct{}, &ActivityOrder{}, &ActivityDailyUsage{}, &ActivityDailyRun{}, &Checkin{}, &Midjourney{}}
 	require.NoError(t, DB.AutoMigrate(tables...))
 	require.NoError(t, DB.AutoMigrate(tables...))
 	truncateTables(t)
@@ -119,6 +120,93 @@ func TestActivityReportingRefundPrivacyAndDailyTotals(t *testing.T) {
 	assert.EqualValues(t, 91, summary.Coins, "refunds are not newly issued rewards")
 	assert.Zero(t, summary.PendingOrders)
 	assert.ElementsMatch(t, []ActivityDrawTotal{{Count: 1, Quota: 100}, {Guaranteed: true, Count: 1, Quota: 1000}}, summary.Draws)
+	assert.Equal(t, ActivityHoldings{Points: 2000, Coins: 100}, summary.Holdings)
+}
+
+func TestActivityWalletCreditsCountOnceTowardsEligibility(t *testing.T) {
+	user, _ := activityFixture(t)
+	require.NoError(t, DB.AutoMigrate(&Redemption{}))
+	const key = "activity-eligibility-credit-code"
+	oldRate, oldUnit := operation_setting.USDExchangeRate, common.QuotaPerUnit
+	t.Cleanup(func() { operation_setting.USDExchangeRate, common.QuotaPerUnit = oldRate, oldUnit })
+	operation_setting.USDExchangeRate, common.QuotaPerUnit = 5, 500000
+	require.NoError(t, DB.Model(&ActivityPayment{}).Where("user_id = ?", user.Id).Updates(map[string]any{"paid_cents": 500, "refunded_cents": 200}).Error)
+	require.NoError(t, DB.Create(&ActivityWalletCredit{UserID: user.Id, Cents: 1000, Source: "admin", CompletedAt: time.Now().Add(-8 * 24 * time.Hour).Unix()}).Error)
+	require.ErrorContains(t, CheckActivityEligibility(user.Id), ActivityEligibilityMessage)
+	code := Redemption{Key: key, Quota: 300000, Status: common.RedemptionCodeStatusEnabled}
+	require.NoError(t, code.Insert())
+	t.Cleanup(func() { assert.NoError(t, DB.Unscoped().Delete(&code).Error) })
+	quota, err := Redeem(key, user.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 300000, quota)
+	_, err = Redeem(key, user.Id)
+	require.ErrorIs(t, err, ErrRedeemFailed)
+	require.ErrorContains(t, CheckActivityEligibility(user.Id), ActivityEligibilityMessage)
+	_, err = AdjustUserQuota(user.Id, common.RoleRootUser, "subtract", 10000)
+	require.NoError(t, err)
+	_, err = AdjustUserQuota(user.Id, common.RoleRootUser, "add", 100000)
+	require.NoError(t, err)
+	_, err = AdjustUserQuota(user.Id, common.RoleRootUser, "override", 790000)
+	require.NoError(t, err)
+	operation_setting.USDExchangeRate = 10
+	require.NoError(t, CheckActivityEligibility(user.Id))
+	var account ActivityAccount
+	require.NoError(t, DB.First(&account, user.Id).Error)
+	require.NotNil(t, account.EligibilityCents)
+	assert.EqualValues(t, 1000, *account.EligibilityCents)
+	assert.EqualValues(t, 2000, account.Points)
+	var rewardCount int64
+	require.NoError(t, DB.Model(&ActivityEntry{}).Where("user_id = ?", user.Id).Count(&rewardCount).Error)
+	assert.Zero(t, rewardCount)
+}
+
+func TestActivityHoldingsReadCurrentUsersAndExcludePointDebtFromTotal(t *testing.T) {
+	user, _ := activityFixture(t)
+	other := User{Username: "other-holder", AffCode: "hold1"}
+	unused := User{Username: "unused-holder", AffCode: "hold2"}
+	deleted := User{Username: "deleted-holder", AffCode: "hold3"}
+	for _, row := range []*User{&other, &unused, &deleted} {
+		require.NoError(t, DB.Create(row).Error)
+	}
+	require.NoError(t, DB.Create(&[]ActivityAccount{{UserID: other.Id, Points: -20, Coins: 45}, {UserID: deleted.Id, Points: 300, Coins: 400}}).Error)
+	require.NoError(t, DB.Delete(&deleted).Error)
+	summary, err := GetActivityDailySummary()
+	require.NoError(t, err)
+	assert.Equal(t, ActivityHoldings{Points: 2000, Coins: 145}, summary.Holdings)
+	for _, tc := range []struct {
+		user User
+		want ActivityHoldings
+	}{{user, ActivityHoldings{Points: 2000, Coins: 100}}, {other, ActivityHoldings{Points: -20, Coins: 45}}, {unused, ActivityHoldings{}}} {
+		got, err := GetActivityUserHoldings(tc.user.Id)
+		require.NoError(t, err)
+		assert.Equal(t, ActivityUserHoldings{UserID: tc.user.Id, Username: tc.user.Username, ActivityHoldings: tc.want}, got)
+	}
+	_, err = GetActivityUserHoldings(deleted.Id)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+}
+
+func TestActivityHoldingsStayCachedAcrossDailySummaryRefreshes(t *testing.T) {
+	user, _ := activityFixture(t)
+	initial, err := GetActivityDailySummary()
+	require.NoError(t, err)
+	require.NoError(t, DB.Model(&ActivityAccount{}).Where("user_id = ?", user.Id).Update("points", 2100).Error)
+	require.NoError(t, DB.Create(&ActivityEntry{UserID: user.Id, Asset: "points", Delta: 100, Source: "checkin", CreatedAt: time.Now().Unix()}).Error)
+
+	activitySummaryCache.UpdatedAt -= 60
+	activityHoldingsCache.updatedAt = time.Now().Add(-30 * time.Minute)
+	refreshed, err := GetActivityDailySummary()
+	require.NoError(t, err)
+	assert.EqualValues(t, 100, refreshed.Points)
+	assert.Equal(t, initial.Holdings, refreshed.Holdings)
+	account, err := GetActivityUserHoldings(user.Id)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2100, account.Points)
+
+	activitySummaryCache.UpdatedAt -= 60
+	activityHoldingsCache.updatedAt = time.Now().Add(-time.Hour)
+	refreshed, err = GetActivityDailySummary()
+	require.NoError(t, err)
+	assert.EqualValues(t, 2100, refreshed.Holdings.Points)
 }
 
 func TestActivityDefaultRewardMix(t *testing.T) {
@@ -176,6 +264,43 @@ func TestActivityCheckinCycleAndLegacyClaim(t *testing.T) {
 	require.NoError(t, DB.Create(&Checkin{UserId: user.Id, CheckinDate: legacyDate.Format("2006-01-02")}).Error)
 	_, err = ActivityCheckin(user.Id, legacyDate)
 	require.Error(t, err)
+}
+
+func TestActivityDefaultGroupParticipation(t *testing.T) {
+	user, config := activityFixture(t)
+	product, err := SaveActivityProduct(ActivityProduct{Name: "gift", Price: 20, Stock: 2, LimitPerUser: 2, ValidDays: 7, Active: true})
+	require.NoError(t, err)
+	order, err := RedeemActivityProduct(user.Id, product.ID, 20, "before-group-change")
+	require.NoError(t, err)
+	require.NoError(t, DB.Model(&user).Update("group", "discount").Error)
+	_, err = ActivityCheckin(user.Id, time.Now())
+	require.ErrorContains(t, err, ActivityGroupMessage)
+	_, err = ActivityDraws(user.Id, "after-group-change", 1)
+	require.ErrorContains(t, err, ActivityGroupMessage)
+	_, err = RedeemActivityProduct(user.Id, product.ID, 20, "after-group-change")
+	require.ErrorContains(t, err, ActivityGroupMessage)
+	require.NoError(t, CloseActivityOrder(order.ID, user.Id, "cancelled"))
+
+	payment := TopUp{Id: 210, UserId: user.Id, PaidCNYCents: 1000}
+	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error { return creditActivityPayment(tx, &payment) }))
+	require.NoError(t, RecordActivityPaymentRefund(payment.Id, 1000, 1))
+	start := time.Now().In(activityZone).AddDate(0, 0, -2)
+	task := Task{TaskID: "group-usage", UserId: user.Id, Status: TaskStatusSuccess, FinishTime: start.Unix(), Quota: 3000}
+	require.NoError(t, DB.Create(&task).Error)
+	require.NoError(t, SettleActivityDay(config, start))
+	var account ActivityAccount
+	require.NoError(t, DB.First(&account, user.Id).Error)
+	assert.EqualValues(t, 2000, account.Points)
+	assert.EqualValues(t, 100, account.Coins)
+	assert.Zero(t, account.DrawCount)
+	require.NoError(t, DB.Model(&user).Update("group", ActivityParticipantGroup).Error)
+	task.Quota = 4000
+	require.NoError(t, task.UpdateQuota())
+	require.NoError(t, SettleActivityDay(config, start))
+	require.NoError(t, DB.First(&account, user.Id).Error)
+	assert.EqualValues(t, 101, account.Coins, "only the newly settled unit earns a coin")
+	_, err = ActivityCheckin(user.Id, time.Now())
+	require.NoError(t, err)
 }
 
 func TestActivityRechargeFractionRefundAndDailyQualification(t *testing.T) {
@@ -515,6 +640,7 @@ func TestActivityReleasedSchemaUpgrade(t *testing.T) {
 	assert.Zero(t, upgradedConfig.BudgetPoints)
 	assert.Zero(t, upgradedConfig.BudgetCoins)
 	assert.True(t, db.Migrator().HasIndex(&ActivityEntry{}, "idx_activity_entry_time"))
+	assert.True(t, db.Migrator().HasIndex(&ActivityWalletCredit{}, "idx_activity_wallet_credit_user_time"))
 	require.NoError(t, db.Where("trade_no = ?", "activity-upgrade-seed").First(&order).Error)
 	assert.Equal(t, 12.34, order.Money)
 	assert.EqualValues(t, 123, order.Amount)

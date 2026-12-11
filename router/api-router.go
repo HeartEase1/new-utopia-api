@@ -50,6 +50,7 @@ func SetApiRouter(router *gin.Engine) {
 		activityAdmin.Use(func(c *gin.Context) { c.Set("activity_admin", true); c.Next() })
 		activityAdmin.GET("/summary", controller.ActivitySummary)
 		activityAdmin.GET("/daily-summary", controller.ActivityDailySummary)
+		activityAdmin.GET("/user-holdings", controller.GetActivityUserHoldings)
 		activityAdmin.GET("/products", controller.GetActivityProducts)
 		activityAdmin.GET("/records/:kind", controller.GetActivityRecords)
 		activityAdmin.GET("/records/:kind/:id", controller.GetActivityDetail)

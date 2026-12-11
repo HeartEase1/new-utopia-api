@@ -178,7 +178,7 @@ export function ActivityShop(props: {
       !props.data.account.eligible ? (
         <p className='text-muted-foreground text-sm'>
           {t(
-            'Recharge CNY {{amount}} in the last 7 days to unlock draws and redemptions',
+            'Add CNY {{amount}} in eligible wallet funding in the last 7 days to unlock draws and redemptions',
             {
               amount: formatNumber(
                 props.data.rules.eligibility_cents / 100,

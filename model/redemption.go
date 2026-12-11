@@ -156,7 +156,8 @@ func Redeem(key string, userId int) (quota int, err error) {
 		if redemption.Status != common.RedemptionCodeStatusEnabled {
 			return errors.New("redemption code already used")
 		}
-		if redemption.ExpiredTime != 0 && redemption.ExpiredTime < common.GetTimestamp() {
+		now := common.GetTimestamp()
+		if redemption.ExpiredTime != 0 && redemption.ExpiredTime < now {
 			return errors.New("redemption code expired")
 		}
 		// Compare-and-swap on status: only the transaction that flips
@@ -165,7 +166,7 @@ func Redeem(key string, userId int) (quota int, err error) {
 		result := tx.Model(&Redemption{}).
 			Where("id = ? AND status = ?", redemption.Id, common.RedemptionCodeStatusEnabled).
 			Updates(map[string]any{
-				"redeemed_time": common.GetTimestamp(),
+				"redeemed_time": now,
 				"status":        common.RedemptionCodeStatusUsed,
 				"used_user_id":  userId,
 			})
@@ -175,7 +176,10 @@ func Redeem(key string, userId int) (quota int, err error) {
 		if result.RowsAffected == 0 {
 			return errors.New("redemption code already used")
 		}
-		return creditTopUpQuota(tx, userId, redemption.Quota, nil, &cacheCredit)
+		if err := creditTopUpQuota(tx, userId, redemption.Quota, nil, &cacheCredit); err != nil {
+			return err
+		}
+		return recordActivityWalletCredit(tx, userId, int64(redemption.Quota), "code", now)
 	})
 	if err != nil {
 		common.SysError(common.LogText("redemption failed: %s", err.Error()))

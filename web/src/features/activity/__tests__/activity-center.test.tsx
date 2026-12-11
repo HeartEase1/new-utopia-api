@@ -73,6 +73,7 @@ function fixture(
     ],
     date: '2026-11-29',
     checked_in_today: false,
+    group_allowed: true,
     checkin_claimed: 0,
     rules: {
       checkin_cycle: 7,
@@ -118,6 +119,7 @@ function fixture(
         coins: 0,
         pending_orders: 0,
         draws: [],
+        holdings: { points: 12000, coins: 850 },
       }
     }
     return { data: { success: true, data } }
@@ -164,7 +166,8 @@ it('shows the recharge rejection without crypto.randomUUID and clears the reject
   const setup = fixture()
   setup.status.account.eligible = false
   setup.status.account.eligibility_date = ''
-  const message = 'Recharge at least CNY 10 in the last 7 days to participate'
+  const message =
+    'Add at least CNY 10 in eligible wallet funding in the last 7 days to participate'
   const notification = vi.spyOn(toast, 'error')
   const post = vi.spyOn(api, 'post').mockResolvedValue({
     data: { success: false, message, message_key: message },
@@ -198,6 +201,22 @@ it('keeps points and shop coins independent and opens their history', async () =
   expect(
     screen.queryByRole('tab', { name: 'Manage activities' })
   ).not.toBeInTheDocument()
+})
+
+it('opens history and hides participation for other account groups', async () => {
+  fixture({ group_allowed: false })
+  expect(
+    await screen.findByText(
+      'Only users in the default account group can participate in activities'
+    )
+  ).toBeVisible()
+  expect(screen.getByRole('tab', { name: 'Reward history' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  for (const name of ['Check-in', 'Lucky draw', 'Coin shop']) {
+    expect(screen.queryByRole('tab', { name })).not.toBeInTheDocument()
+  }
 })
 
 it('shows the days already claimed in the running cycle', async () => {
@@ -416,11 +435,69 @@ it('pauses check-in independently and explains daily coin settlement', async () 
   expect(screen.getByText(/91.78 earns 91 coins/)).toBeInTheDocument()
 })
 
+it('shows sitewide holdings and looks up a user only on submit', async () => {
+  fixture()
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+  const get = vi.mocked(api.get).getMockImplementation()
+  if (!get) throw new Error('Missing API fixture')
+  vi.mocked(api.get).mockImplementation(async (url, config) => {
+    if (url === '/api/activity/admin/user-holdings') {
+      if (
+        (config?.params as { user_id?: string } | undefined)?.user_id === '7'
+      ) {
+        return {
+          data: {
+            success: true,
+            data: {
+              user_id: 7,
+              username: 'coin-holder',
+              points: 321,
+              coins: 75,
+            },
+          },
+        }
+      }
+      return { data: { success: false, message: 'User does not exist' } }
+    }
+    return get(url, config)
+  })
+  const user = userEvent.setup()
+  await user.click(
+    await screen.findByRole('tab', { name: 'Manage activities' })
+  )
+  const holdings = await screen.findByRole('region', {
+    name: 'Sitewide activity balances',
+  })
+  expect(within(holdings).getByText('12,000')).toBeVisible()
+  expect(within(holdings).getByText('850')).toBeVisible()
+  const input = screen.getByRole('textbox', { name: 'User ID' })
+  const search = screen.getByRole('button', { name: 'Search' })
+  await user.type(input, 'abc')
+  await user.click(search)
+  expect(await screen.findByText('Invalid parameters')).toBeVisible()
+  await user.clear(input)
+  await user.type(input, '7')
+  expect(
+    vi
+      .mocked(api.get)
+      .mock.calls.some(([url]) => url === '/api/activity/admin/user-holdings')
+  ).toBe(false)
+  await user.click(search)
+  expect(await screen.findByText('coin-holder · #7')).toBeVisible()
+  expect(screen.getByText('321')).toBeVisible()
+  expect(screen.getByText('75')).toBeVisible()
+  await user.clear(input)
+  await user.type(input, '8')
+  await user.click(search)
+  expect(await screen.findByText('User does not exist')).toBeVisible()
+  expect(screen.queryByText('coin-holder · #7')).not.toBeInTheDocument()
+})
+
 it('shows saved eligibility without querying consumption or payment totals', async () => {
   const setup = fixture()
   setup.status.account.eligibility_cents = 1200
   expect(
-    await screen.findByText(/CNY 12 \/ 10 paid in 7 days/)
+    await screen.findByText(/CNY 12 \/ 10 in eligible funding/)
   ).toBeInTheDocument()
   expect(
     vi
@@ -844,7 +921,7 @@ it('lists the eligibility, cost, limit and guarantee rules with live numbers', a
   )
   const dialog = await screen.findByRole('dialog')
   expect(dialog).toHaveTextContent(
-    'recharge at least CNY 10 in the last 7 days'
+    'CNY 10 in the last 7 days from online recharges, balance codes, or administrator credits'
   )
   expect(dialog).toHaveTextContent('each draw uses 100 points')
   expect(dialog).toHaveTextContent('A ten-draw uses 1,000 points')

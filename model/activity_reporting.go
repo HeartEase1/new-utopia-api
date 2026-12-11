@@ -115,6 +115,25 @@ type ActivityDailySummary struct {
 	Coins         int64               `json:"coins"`
 	PendingOrders int64               `json:"pending_orders"`
 	Draws         []ActivityDrawTotal `json:"draws"`
+	Holdings      ActivityHoldings    `json:"holdings"`
+}
+
+type ActivityHoldings struct {
+	Points int64 `json:"points"`
+	Coins  int64 `json:"coins"`
+}
+
+type ActivityUserHoldings struct {
+	UserID   int    `json:"user_id"`
+	Username string `json:"username"`
+	ActivityHoldings
+}
+
+func GetActivityUserHoldings(userID int) (ActivityUserHoldings, error) {
+	var result ActivityUserHoldings
+	err := DB.Model(&User{}).Select("users.id AS user_id, users.username, COALESCE(a.points, 0) AS points, COALESCE(a.coins, 0) AS coins").
+		Joins("LEFT JOIN activity_accounts AS a ON a.user_id = users.id").Where("users.id = ?", userID).Take(&result).Error
+	return result, err
 }
 
 type ActivityDrawTotal struct {
@@ -123,8 +142,15 @@ type ActivityDrawTotal struct {
 	Quota      int64 `json:"quota"`
 }
 
+const activityHoldingsTTL = time.Hour
+
+// Both snapshots are guarded by activitySummaryMu.
 var activitySummaryMu sync.Mutex
 var activitySummaryCache ActivityDailySummary
+var activityHoldingsCache struct {
+	value     ActivityHoldings
+	updatedAt time.Time
+}
 
 // One bounded aggregation per minute per instance, only when an administrator
 // opens the overview. No model request or ordinary activity visit triggers it.
@@ -163,6 +189,20 @@ func GetActivityDailySummary() (ActivityDailySummary, error) {
 	if err = DB.Model(&ActivityOrder{}).Where("status = ?", "pending").Count(&result.PendingOrders).Error; err != nil {
 		return result, err
 	}
+	if now.Sub(activityHoldingsCache.updatedAt) >= activityHoldingsTTL {
+		// Sum spendable holdings of existing users without letting a refund debt
+		// reduce the amount other users hold.
+		var holdings ActivityHoldings
+		err = DB.Model(&ActivityAccount{}).
+			Select("COALESCE(SUM(CASE WHEN points > 0 THEN points ELSE 0 END), 0) AS points, COALESCE(SUM(CASE WHEN coins > 0 THEN coins ELSE 0 END), 0) AS coins").
+			Joins("JOIN (?) AS u ON u.id = activity_accounts.user_id", DB.Model(&User{}).Select("id")).Scan(&holdings).Error
+		if err != nil {
+			return result, err
+		}
+		activityHoldingsCache.value = holdings
+		activityHoldingsCache.updatedAt = now
+	}
+	result.Holdings = activityHoldingsCache.value
 	activitySummaryCache = result
 	return result, nil
 }

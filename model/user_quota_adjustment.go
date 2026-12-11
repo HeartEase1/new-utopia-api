@@ -66,6 +66,9 @@ func AdjustUserQuota(userID, operatorRole int, mode string, value int) (*UserQuo
 			if result.RowsAffected != 1 {
 				return gorm.ErrRecordNotFound
 			}
+			if err := recordActivityWalletCredit(tx, userID, int64(after)-int64(user.Quota), "admin", common.GetTimestamp()); err != nil {
+				return err
+			}
 		}
 		adjustment = UserQuotaAdjustment{UserID: user.Id, Username: user.Username, Before: user.Quota, After: after}
 		return nil

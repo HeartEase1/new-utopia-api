@@ -49,7 +49,7 @@ import {
   type Prize,
   type Product,
 } from './api'
-import { ActivityDailySummary } from './daily-summary'
+import { ActivityDailySummary, ActivityUserHoldings } from './daily-summary'
 import { orderLabels, prizeLabels } from './labels'
 import { ActivityRecords } from './records'
 
@@ -105,6 +105,7 @@ export function ActivityAdmin(props: {
       </TabsList>
       <TabsContent value='overview' className='space-y-6 pt-4'>
         <ActivityDailySummary config={props.data.config} />
+        <ActivityUserHoldings />
         <PrizeSummary />
       </TabsContent>
       {role >= 100 && (
@@ -358,7 +359,7 @@ function Settings(props: {
           />
           <p className='text-muted-foreground text-xs'>
             {t(
-              'Recharge eligibility counts CNY directly and values USD with the site rate (USD 1 = {{rate}} CNY, configured under Settings → Pricing). Payments in other currencies are not counted, so activities keep no rate table of their own.',
+              'Eligibility counts CNY payments directly. USD payments, balance codes, and administrator credits use the site rate (USD 1 = {{rate}} CNY). Other payment currencies are excluded.',
               {
                 rate: rate === undefined ? '—' : formatNumber(rate, locale),
               }

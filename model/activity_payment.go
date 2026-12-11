@@ -155,7 +155,7 @@ func creditActivityPayment(tx *gorm.DB, topUp *TopUp) error {
 	if !account.Eligible {
 		account.EligibilityDate = ""
 	}
-	if config.Enabled && completedAt >= config.EnabledAt {
+	if config.Enabled && completedAt >= config.EnabledAt && account.participantGroup {
 		payment.RewardedCents = payment.PaidCents
 		total := account.PointRemainder + payment.PaidCents
 		account.PointRemainder = total % 10
